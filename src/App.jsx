@@ -1412,13 +1412,32 @@ async function excluirTermoDb(id) {
 }
 const ordenarTermos = (lista) => [...lista].sort((x, y) => x.termo.localeCompare(y.termo, "pt-BR", { sensitivity: "base" }));
 
+function IconeGlossario({ size = 46 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden="true" style={{ flexShrink: 0 }}>
+      <rect width="64" height="64" rx="14" fill="#E4DE00"/>
+<path d="M32 19c-5-3-12-4-20-3v31c8-1 15 0 20 3 5-3 12-4 20-3V16c-8-1-15 0-20 3z" fill="#0A0A0A"/>
+<path d="M32 19v31" stroke="#E4DE00" strokeWidth="1.8"/>
+<text x="21.6" y="37" fontFamily="Arial, Helvetica, sans-serif" fontSize="11.5" fontWeight="900" fill="#E4DE00" textAnchor="middle">A-Z</text>
+<rect x="37.2" y="32" width="11.6" height="2.4" rx="1.2" fill="#E4DE00"/>
+<rect x="35.6" y="28.4" width="3.2" height="9.6" rx="1.3" fill="#E4DE00"/>
+<rect x="47.2" y="28.4" width="3.2" height="9.6" rx="1.3" fill="#E4DE00"/>
+<rect x="33.6" y="30.6" width="2.2" height="5.2" rx="1" fill="#E4DE00"/>
+<rect x="50.2" y="30.6" width="2.2" height="5.2" rx="1" fill="#E4DE00"/>
+<path d="M51 6.5l1.4 3.4 3.4 1.4-3.4 1.4L51 16l-1.4-3.3-3.4-1.4 3.4-1.4z" fill="#0A0A0A"/>
+<path d="M13 8l.9 2.1 2.1.9-2.1.9L13 14l-.9-2.1-2.1-.9 2.1-.9z" fill="#0A0A0A"/>
+    </svg>
+  );
+}
+
 function GlossarioCard({ senha }) {
   const { pedir, Modal } = useSenhaGate(senha);
   const [aberto, setAberto] = useState(false);
-  const [itens, setItens] = useState(null); // null = ainda carregando / tabela ausente
+  const [itens, setItens] = useState(null); // null = ainda carregando
   const [indisponivel, setIndisponivel] = useState(false);
   const [busca, setBusca] = useState("");
   const [letra, setLetra] = useState("");
+  const [editando, setEditando] = useState(false); // modo edição (liberado pela senha)
   const [form, setForm] = useState(null);
   const [salvando, setSalvando] = useState(false);
   const [erro, setErro] = useState("");
@@ -1439,12 +1458,13 @@ function GlossarioCard({ senha }) {
   const grupos = [];
   visiveis.forEach((t) => { const l = inicial(t); const g = grupos[grupos.length - 1]; if (g && g.letra === l) g.itens.push(t); else grupos.push({ letra: l, itens: [t] }); });
 
-  const abrirNovo = () => pedir(() => { setErro(""); setForm({ id: null, termo: "", descricao: "" }); });
+  const ativarEdicao = () => pedir(() => setEditando(true));
+  const abrirNovo = () => pedir(() => { setErro(""); setForm({ id: null, termo: busca.trim(), descricao: "" }); });
   const abrirEditar = (t) => pedir(() => { setErro(""); setForm({ ...t }); });
   const salvar = async () => {
     const termo = form.termo.trim();
     if (!termo) return setErro("Escreva o termo (ex.: AMRAP).");
-    if (itens.some((x) => x.id !== form.id && foldTxt(x.termo).trim() === foldTxt(termo))) return setErro("Esse termo já existe. Edite o que já está na lista.");
+    if (itens.some((x) => x.id !== form.id && foldTxt(x.termo).trim() === foldTxt(termo))) return setErro("Esse termo já existe. Busque na lista e toque nele para editar.");
     setSalvando(true);
     const r = await salvarTermoDb(form);
     setSalvando(false);
@@ -1457,52 +1477,65 @@ function GlossarioCard({ senha }) {
     if (!window.confirm(`Apagar "${t.termo}" do glossário?`)) return;
     if (await excluirTermoDb(t.id)) { setItens((prev) => prev.filter((x) => x.id !== t.id)); avisar("Termo apagado"); }
   });
+  const fechar = () => { setAberto(false); setEditando(false); setBusca(""); setLetra(""); };
 
   return (
     <>
-      <button onClick={() => setAberto(true)} style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, background: "#1A1B1E", border: "1px solid #2E2F35", borderLeft: "4px solid #E4DE00", borderRadius: 12, padding: "12px 14px", marginBottom: 12, cursor: "pointer", textAlign: "left" }}>
-        <BookOpen size={22} color="#E4DE00" />
+      <button onClick={() => setAberto(true)} style={{ width: "100%", display: "flex", alignItems: "center", gap: 14, background: "linear-gradient(120deg, rgba(228,222,0,0.20), #1A1B1E 62%)", border: "1px solid rgba(228,222,0,0.4)", borderRadius: 14, padding: "12px 14px", marginBottom: 12, cursor: "pointer", textAlign: "left", boxShadow: "0 4px 16px rgba(0,0,0,0.3)" }}>
+        <IconeGlossario size={48} />
         <span style={{ flex: 1, minWidth: 0 }}>
-          <span style={{ display: "block", fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF" }}>Glossário</span>
-          <span style={{ display: "block", fontSize: 12, color: "#9A9BA2", marginTop: 2 }}>Siglas e termos do treino (AMRAP, EMOM...) · aberto para todos{itens && itens.length ? ` · ${itens.length} termo${itens.length > 1 ? "s" : ""}` : ""}</span>
+          <span style={{ display: "block", fontFamily: "'Outfit', sans-serif", fontSize: 18, color: "#FFFFFF", lineHeight: 1.15 }}>Glossário Cantil</span>
+          <span style={{ display: "block", fontSize: 12.5, color: "#C9CAD0", marginTop: 3 }}>Siglas e termos do treino{itens && itens.length ? ` · ${itens.length} termo${itens.length > 1 ? "s" : ""}` : ""}</span>
         </span>
-        <ChevronRight size={18} color="#8E8F96" />
+        <ChevronRight size={20} color="#E4DE00" />
       </button>
 
       {aberto && (
-        <Sheet title="Glossário" onClose={() => setAberto(false)}>
-          <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+        <Sheet title="Glossário Cantil" onClose={fechar}>
+          <div style={{ display: "flex", gap: 8, marginBottom: 10 }}>
             <div style={{ position: "relative", flex: 1 }}>
               <Search size={15} style={{ position: "absolute", left: 10, top: 12, color: "#8E8F96" }} />
-              <TextInput placeholder="Buscar termo ou significado..." value={busca} onChange={(e) => setBusca(e.target.value)} style={{ paddingLeft: 32 }} />
+              <TextInput placeholder={editando ? "Busque o termo que quer editar..." : "Buscar termo ou significado..."} value={busca} onChange={(e) => setBusca(e.target.value)} style={{ paddingLeft: 32 }} />
             </div>
-            <button onClick={abrirNovo} title="Novo termo (pede senha)" style={{ background: "#E4DE00", border: "none", borderRadius: 8, width: 42, color: "#0A0A0A", cursor: "pointer" }}><Plus size={20} style={{ margin: "auto" }} /></button>
+            {editando ? (
+              <button onClick={abrirNovo} title="Novo termo" style={{ background: "#E4DE00", border: "none", borderRadius: 8, width: 42, color: "#0A0A0A", cursor: "pointer" }}><Plus size={20} style={{ margin: "auto" }} /></button>
+            ) : (
+              <button onClick={ativarEdicao} style={{ background: "none", border: "1px solid #3A3B40", borderRadius: 8, padding: "0 12px", color: "#B9BABF", cursor: "pointer", fontSize: 13, fontWeight: 700, display: "inline-flex", alignItems: "center", gap: 6 }}><Lock size={13} /> Editar</button>
+            )}
           </div>
+          {editando && (
+            <div style={{ background: "rgba(228,222,0,0.10)", border: "1px solid rgba(228,222,0,0.4)", borderRadius: 10, padding: "9px 12px", marginBottom: 10, display: "flex", alignItems: "center", gap: 10 }}>
+              <span style={{ flex: 1, fontSize: 12.5, color: "#E6E4DE", lineHeight: 1.4 }}><b style={{ color: "#E4DE00" }}>Modo edição.</b> Busque o termo e toque nele para alterar. O + cria um termo novo.</span>
+              <button onClick={() => setEditando(false)} style={{ background: "#E4DE00", border: "none", borderRadius: 8, color: "#0A0A0A", fontWeight: 800, fontSize: 12.5, padding: "7px 12px", cursor: "pointer" }}>Concluir</button>
+            </div>
+          )}
           {letras.length > 1 && (
-            <div style={{ display: "flex", gap: 6, overflowX: "auto", marginBottom: 12, paddingBottom: 2 }}>
+            <div style={{ display: "flex", gap: 6, overflowX: "auto", marginBottom: 6, paddingBottom: 2 }}>
               <button onClick={() => setLetra("")} style={chipHy(letra === "")}>Todos</button>
               {letras.map((l) => <button key={l} onClick={() => setLetra(letra === l ? "" : l)} style={chipHy(letra === l)}>{l}</button>)}
             </div>
           )}
-          {indisponivel && <div style={{ fontSize: 13, color: "#FF8A3D", marginBottom: 10, lineHeight: 1.5 }}>O glossário ainda não foi ativado no banco. Rode o arquivo glossario.sql no Supabase.</div>}
+          {indisponivel && <div style={{ fontSize: 13, color: "#FF8A3D", margin: "10px 0", lineHeight: 1.5 }}>O glossário ainda não foi ativado no banco. Rode o arquivo glossario.sql no Supabase.</div>}
           {itens === null && <Spinner />}
-          {itens !== null && !indisponivel && grupos.length === 0 && <EmptyState text={lista.length ? "Nenhum termo encontrado." : "Nenhum termo ainda. Toque no + para adicionar o primeiro."} />}
+          {itens !== null && !indisponivel && grupos.length === 0 && <EmptyState text={lista.length ? "Nenhum termo encontrado." : "Nenhum termo ainda."} />}
           {grupos.map((g) => (
-            <div key={g.letra} style={{ marginBottom: 14 }}>
-              <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 22, color: "#E4DE00", borderBottom: "1px solid #2E2F35", paddingBottom: 4, marginBottom: 8 }}>{g.letra}</div>
+            <div key={g.letra}>
+              <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 15, color: "#E4DE00", margin: "14px 0 2px", letterSpacing: "0.08em" }}>{g.letra}</div>
               {g.itens.map((t) => (
-                <div key={t.id} style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 10, padding: "11px 12px", marginBottom: 8 }}>
-                  <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
-                    <div style={{ flex: 1, minWidth: 0, fontFamily: "'Outfit', sans-serif", fontSize: 17, color: "#FFFFFF", lineHeight: 1.25 }}>{t.termo}</div>
-                    <Pencil size={15} color="#8E8F96" style={{ cursor: "pointer", flexShrink: 0, marginTop: 3 }} onClick={() => abrirEditar(t)} />
-                    <Trash2 size={15} color="#8E8F96" style={{ cursor: "pointer", flexShrink: 0, marginTop: 3 }} onClick={() => excluir(t)} />
+                <div key={t.id} onClick={editando ? () => abrirEditar(t) : undefined} style={{ display: "flex", alignItems: "flex-start", gap: 10, padding: "10px 2px", borderBottom: "1px solid #26272B", cursor: editando ? "pointer" : "default" }}>
+                  <div style={{ flex: 1, minWidth: 0, fontSize: 15, lineHeight: 1.55, color: "#C9CAD0", whiteSpace: "pre-wrap" }}>
+                    <b style={{ color: "#FFFFFF" }}>{t.termo}</b>{t.descricao ? <> — {t.descricao}</> : null}
                   </div>
-                  {t.descricao && <div style={{ fontSize: 15, color: "#D8D9DE", lineHeight: 1.6, marginTop: 6, whiteSpace: "pre-wrap" }}>{t.descricao}</div>}
+                  {editando && (
+                    <>
+                      <Pencil size={16} color="#E4DE00" style={{ flexShrink: 0, marginTop: 3 }} />
+                      <Trash2 size={16} color="#E6483F" style={{ flexShrink: 0, marginTop: 3, cursor: "pointer" }} onClick={(e) => { e.stopPropagation(); excluir(t); }} />
+                    </>
+                  )}
                 </div>
               ))}
             </div>
           ))}
-          <div style={{ fontSize: 11.5, color: "#6F7076", textAlign: "center", marginTop: 6 }}>Para ler, não precisa de senha. Para criar, editar ou apagar termos, o app pede a senha do treinador.</div>
         </Sheet>
       )}
 
@@ -7488,6 +7521,30 @@ async function hybridValidarSenhaDb(senha) {
   return !!data;
 }
 
+/* ---------------------------- link de vídeo (YouTube / Instagram) para mostrar como executar ---------------------------- */
+function infoVideo(url) {
+  const u = String(url || "").trim();
+  if (!u) return null;
+  const link = /^https?:\/\//i.test(u) ? u : `https://${u}`;
+  let host = "";
+  try { host = new URL(link).hostname.replace(/^www\./, "").toLowerCase(); } catch { return null; }
+  if (!host.includes(".")) return null;
+  const yt = /(^|\.)youtube\.com$|(^|\.)youtu\.be$/.test(host);
+  const ig = /(^|\.)instagram\.com$/.test(host);
+  return { link, plataforma: yt ? "YouTube" : ig ? "Instagram" : "Vídeo", cor: yt ? "#FF4B4B" : ig ? "#E1306C" : "#E4DE00" };
+}
+const normalizarLinkVideo = (u) => { const v = infoVideo(u); return v ? v.link : ""; };
+function BotaoVideo({ url }) {
+  const v = infoVideo(url);
+  if (!v) return null;
+  return (
+    <a href={v.link} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}
+      style={{ display: "inline-flex", alignItems: "center", gap: 8, textDecoration: "none", color: "#FFFFFF", background: `${v.cor}22`, border: `1px solid ${v.cor}`, borderRadius: 999, padding: "7px 14px 7px 10px", fontSize: 13.5, fontWeight: 800 }}>
+      <PlayCircle size={18} color={v.cor} /> Ver como executar <span style={{ fontWeight: 600, color: "#C9CAD0" }}>· {v.plataforma}</span>
+    </a>
+  );
+}
+
 /* ---------------------------- faixa (visual de graduação) ---------------------------- */
 function FaixaGraduacao({ cor, nome, listras = 0, total = 0 }) {
   const n = Math.min(Math.max(total, 0), 9);
@@ -7528,7 +7585,8 @@ function TesteHybridForm({ alvo, sessao, coach, atletas, salvando, onSalvar, onC
       </div>
       <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 22, color: "#FFFFFF" }}>{req.nome}</div>
       <div style={{ fontSize: 13.5, color: "#E4DE00", fontWeight: 700, marginTop: 4 }}>Meta: {fmtMetaReq(req)}</div>
-      {req.detalhe && <div style={{ fontSize: 12.5, color: "#B9BABF", marginTop: 2, marginBottom: 14 }}>{req.detalhe}</div>}
+      {req.detalhe && <div style={{ fontSize: 12.5, color: "#B9BABF", marginTop: 2 }}>{req.detalhe}</div>}
+      {req.video ? <div style={{ margin: "10px 0 14px" }}><BotaoVideo url={req.video} /></div> : <div style={{ marginBottom: 14 }} />}
       {coach ? (
         <Field label="Atleta (você está no modo treinador)">
           <TextInput list="gr-atletas" value={atleta} onChange={(e) => setAtleta(e.target.value)} />
@@ -7575,7 +7633,7 @@ function EditorNiveisHybrid({ cfg, salvando, onSalvar, onCancelar }) {
   const addNivel = () => setC({ ...c, niveis: [...c.niveis, { id: uid(), nome: "Novo nível", cor: CORES_NIVEL[c.niveis.length % CORES_NIVEL.length], reqs: [] }] });
   const rmNivel = (n) => { if (window.confirm(`Remover o nível "${n.nome}" e seus requisitos? (Os testes já registrados não são apagados.)`)) setC({ ...c, niveis: c.niveis.filter((x) => x.id !== n.id) }); };
   const salvar = () => {
-    const limpo = { ...c, niveis: c.niveis.map((n) => ({ ...n, nome: n.nome.trim() || "Nível", reqs: n.reqs.filter((r) => r.nome.trim()).map((r) => ({ ...r, nome: r.nome.trim(), aptidao: (r.aptidao || "").trim(), detalhe: (r.detalhe || "").trim() })) })) };
+    const limpo = { ...c, niveis: c.niveis.map((n) => ({ ...n, nome: n.nome.trim() || "Nível", reqs: n.reqs.filter((r) => r.nome.trim()).map((r) => ({ ...r, nome: r.nome.trim(), aptidao: (r.aptidao || "").trim(), detalhe: (r.detalhe || "").trim(), video: normalizarLinkVideo(r.video) })) })) };
     onSalvar(limpo);
   };
   const sub = { fontSize: 11, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.1em", margin: "14px 0 6px" };
@@ -7618,6 +7676,8 @@ function EditorNiveisHybrid({ cfg, salvando, onSalvar, onCancelar }) {
                 </label>
               )}
               <TextInput value={r.detalhe || ""} onChange={(e) => setReq(n.id, r.id, { detalhe: e.target.value })} placeholder="Detalhe / padrão (ex: Strict, 200 reps)" />
+              <TextInput value={r.video || ""} onChange={(e) => setReq(n.id, r.id, { video: e.target.value })} placeholder="Link do vídeo de execução (YouTube ou Instagram)" style={{ marginTop: 8 }} />
+              {r.video && !infoVideo(r.video) && <div style={{ fontSize: 11.5, color: "#FF8A3D", marginTop: 4 }}>Esse link não parece válido. Cole o endereço completo do vídeo.</div>}
             </div>
           ))}
           <GhostButton onClick={() => addReq(n.id)} style={{ width: "100%" }}><Plus size={14} /> Requisito</GhostButton>
@@ -7697,6 +7757,7 @@ function GraduacaoHybrid({ cfg, registros, sessao, coach, onTeste, onEditar, onA
                           <div style={{ fontSize: 10.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.08em", textTransform: "uppercase" }}>{rq.aptidao || "Aptidão"}</div>
                           <div style={{ fontSize: 16, fontWeight: 700, color: "#FFFFFF", marginTop: 2 }}>{rq.nome}</div>
                           <div style={{ fontSize: 13, color: "#D0D1D6", marginTop: 2 }}>Meta: <b>{fmtMetaReq(rq)}</b>{rq.detalhe ? <span style={{ color: "#9A9BA2" }}> · {rq.detalhe}</span> : null}</div>
+                          {rq.video && <div style={{ marginTop: 8 }}><BotaoVideo url={rq.video} /></div>}
                           {x.melhor && <div style={{ fontSize: 12.5, color: "#B9BABF", marginTop: 4 }}>Melhor: <b style={{ color: "#F1EFE9" }}>{fmtResultadoReq(rq, x.melhor.dados)}</b> · {dataCurtaHy(x.melhor.data)}{x.melhor.dados && x.melhor.dados.por === "coach" ? " · ✓ treinador" : ""}</div>}
                           {estado === "ok" && x.venceMs && <div style={{ fontSize: 12, color: "#4CAF6D", marginTop: 3 }}>Vale até {fmtData(x.venceMs)}</div>}
                           {estado === "vencido" && <div style={{ fontSize: 12, color: "#FF8A3D", marginTop: 3, fontWeight: 700 }}>Venceu em {fmtData(x.venceMs)} · refaça o teste</div>}
