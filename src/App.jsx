@@ -1,26 +1,8750 @@
--- Glossário (siglas e termos do treino) na Biblioteca. Rode UMA vez no SQL Editor do Supabase.
--- Leitura livre (sem senha); criar/editar/apagar pede a senha do treinador no app.
-create table if not exists glossario (
-  id uuid primary key default gen_random_uuid(),
-  termo text not null,
-  descricao text not null default '',
-  criado_em timestamptz not null default now(),
-  atualizado_em timestamptz not null default now()
-);
-create unique index if not exists glossario_termo_uq on glossario ((lower(termo)));
-alter table glossario enable row level security;
-drop policy if exists glossario_all on glossario;
-create policy glossario_all on glossario for all to anon, authenticated using (true) with check (true);
+import React, { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, useContext } from "react";
+import {
+  Dumbbell, ListChecks, Plus, X, Search,
+  ChevronDown, ChevronUp, ChevronRight, Trash2, Pencil, Timer,
+  Users, Lock, Save, Layers, Target, Share2, Check, ArrowLeft,
+  PlayCircle, Link as LinkIcon, Megaphone, KeyRound, Star, BookOpen, Sparkles, CalendarDays,
+  ClipboardList, AlertCircle, BarChart3, Copy, Folder, SlidersHorizontal, FlaskConical,
+  Activity, Trophy, Unlock, Eye, EyeOff, MapPin, QrCode
+} from "lucide-react";
+import { supabase } from "./supabaseClient.js";
 
--- Termos iniciais (pode editar ou apagar pelo app; não repete se já existirem)
-insert into glossario (termo, descricao) values
-  ('AMRAP', 'As Many Rounds (ou Reps) As Possible: fazer o máximo de rounds ou repetições possíveis dentro de um tempo definido.'),
-  ('EMOM', 'Every Minute On the Minute: a cada minuto, no início do minuto, faz-se a tarefa. O tempo que sobrar do minuto é descanso.'),
-  ('FOR TIME', 'Completar o trabalho proposto no menor tempo possível.'),
-  ('RX', 'Treino feito exatamente como prescrito, com as cargas, repetições e padrões de movimento indicados.'),
-  ('SCALED', 'Versão adaptada do treino, com carga, volume ou movimentos ajustados ao nível de cada aluno.'),
-  ('TABATA', 'Intervalos de 20 segundos de esforço máximo e 10 segundos de descanso, repetidos por 8 rounds (4 minutos no total).'),
-  ('WOD', 'Workout Of the Day: o treino do dia.'),
-  ('ROUND', 'Uma volta completa da sequência de exercícios do treino.')
-on conflict ((lower(termo))) do nothing;
--- BARBELL CYCLING e outros termos do CT: adicione pelo app, com a sua descrição.
+/* ---------------------------------------------------------
+   CANTIL FITNESS
+   Biblioteca de exercícios + programação de treinos + log pessoal
+   Dados no Supabase (Postgres). Pensado para muitos workouts:
+   a lista é paginada e a busca roda direto no banco.
+--------------------------------------------------------- */
+
+const FONT_IMPORT = `
+@import url('https://fonts.googleapis.com/css2?family=Outfit:wght@500;600;700;800&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700&display=swap');
+[style*="Outfit"]{font-weight:700;letter-spacing:0.01em !important;}
+body{-webkit-font-smoothing:antialiased;}
+`;
+
+const NIVEIS = [
+  { nome: "Verde", cor: "#4CAF6D" },
+  { nome: "Amarelo", cor: "#D4B93C" },
+  { nome: "Laranja", cor: "#FF8A3D" },
+  { nome: "Vermelho", cor: "#E6483F" },
+  { nome: "Azul", cor: "#4B9EEA" },
+  { nome: "Roxo", cor: "#9B6BD9" },
+  { nome: "Preto", cor: "#2B2B2E" },
+];
+const corDoNivel = (nome) => (NIVEIS.find((n) => n.nome === nome) || NIVEIS[0]).cor;
+
+// Categoria mãe da Biblioteca de exercícios (botões de filtro)
+const NIVEIS_EXERCICIO = ["Básico", "Intermediário", "Avançado"];
+
+const FORMATOS = ["FOR TIME", "AMRAP", "EMOM", "BLOCO", "TABATA", "RX / SCALED"];
+const GRUPOS_SUGERIDOS = [
+  "Ginástica", "Levantamento Olímpico", "Levantamento de Força",
+  "Monoestrutural / Cardio", "Core", "Mobilidade",
+];
+
+// Senha padrão inicial (só usada até alguém trocar pelo app). Fica salva na tabela config do Supabase.
+const SENHA_PADRAO = "cantil123";
+const PAGE_SIZE = 20;
+
+const uid = () =>
+  typeof crypto !== "undefined" && crypto.randomUUID
+    ? crypto.randomUUID()
+    : Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+
+// Compacta uma foto escolhida no celular: redimensiona pro tamanho máximo e comprime,
+// devolvendo uma imagem pronta pra guardar (sem precisar hospedar em outro lugar).
+function comprimirImagem(file, maxLado = 480, qualidade = 0.75) {
+  return new Promise((resolve, reject) => {
+    const leitor = new FileReader();
+    leitor.onload = (e) => {
+      const img = new Image();
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > height && width > maxLado) {
+          height = Math.round((height * maxLado) / width);
+          width = maxLado;
+        } else if (height >= width && height > maxLado) {
+          width = Math.round((width * maxLado) / height);
+          height = maxLado;
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL("image/jpeg", qualidade));
+      };
+      img.onerror = reject;
+      img.src = e.target.result;
+    };
+    leitor.onerror = reject;
+    leitor.readAsDataURL(file);
+  });
+}
+
+function buildShareUrl(workoutId) {
+  const { origin, pathname } = window.location;
+  return `${origin}${pathname}#/w/${workoutId}`;
+}
+
+async function copyToClipboard(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const el = document.createElement("textarea");
+      el.value = text;
+      el.style.position = "fixed";
+      el.style.opacity = "0";
+      document.body.appendChild(el);
+      el.select();
+      document.execCommand("copy");
+      document.body.removeChild(el);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function formatarDataHora(iso) {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    return d.toLocaleString("pt-BR", { day: "2-digit", month: "2-digit", year: "2-digit", hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+}
+
+/* ---------------------------- mapeamento banco <-> app ---------------------------- */
+
+/* ---------------------------- ícones dos protocolos ---------------------------- */
+// 26 ícones Cantil Fitness (o último é o Time Cantil; antes: Core, Habilidades, 1% Todo Dia, Flow, Competitivo, Core Training e Skill) (escolhidos em cada protocolo) — imagens pequenas para economizar espaço
+const ICONES_PROTOCOLO = [
+  {"id": "strength", "nome": "Strength", "sub": "Força e resistência muscular", "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQBAMAAAB8P++eAAAAMFBMVEXz8QDs5gDj3QDj3gC2tgB/fwD/fwD/sQD/AAAA/wAAAADj3QAAAAAAAAAAAAAAAAAoBdV1AAAADHRSTlMM9l+cAwICAwEBAPzhXuqTAAADc0lEQVR42o2XP2wbdRTHv+e4Tvpbcl4CBEGvA6JkcpcOnVxVYshCphNUtH6JqKluihhQ26nqUEGnDtW1BJG+mFBVNyAvZCqShcQfMUUMpgIJDiGFkIEey4t7ce8Y7rCdxPf75SRLPuvj7/u9977v97uzAuy/iLPPwat84F78q+Gr/mEO1gFFeiECni3XDoGlg4rR9L927Y4xtExat9G7DyOozv/tOn+8sQxj6OSf6p4d3jGD34SKIWZQpM3gubZZseUB2NowJlNOAIAjo6KVMIDbgVHx2OXXd5ieKjL3+qcX5cTdY+ZkgsnK0vVvYQYR23DrRwEr4dSYFY5xzzgvjlVEcFQQDGDDJUN5AAHqMj8vBlDRJKPTeVbbDdkQ2oFzRr78bXvFtMYItzotLzjeJFMyitgCfMeQTP0vlOgcANT1ip0I1hcdBsKOoTzA6jUAcBy9ouyQ2m4RqGvrFdeTa0hTSLpeMbjnkiBogGabpjrOO5CzQLduAMUNoUJmm1yDYkkBDDXhBnqwbOU1qt56aGhh3kj+c+FIINQjr60F00FaTvtIisaZSQaxuws6sI98YEnmIq1iOXM2zajtCzpwKq9jbxNWXwf2UgYAeaVFiRfqQmcytHwRCjd0LVzyst8nZd98HVZcy8pennCwpXP4w585r2akWDSKj7PiTaAeYinW7OHxV1mVmlCwysWK5VZWb18ASvrFYLORfzkr90S7Ndfy3a7LP0QaMG7t5NaxLvsteFQE9i0AcAHwa/WGRvHHSwzIHAGw8RacehHIDgB6HwA+9NpsdwqTsQFJr8wAynx8UCybBCxJiSIdKKnPawKAPsPI1OwHkzjE4oqnHkUEsPeUi8DeqpIpl3HhgSClNwOvyBTe7ixNK6DS3CX+OH53vWCNfd9m6wYD8NeA7sZ6UdbxopJTWbgrvipxYXkCh/Fd1gwfOO5REfh1BE+NHC8LBTOz98nL6PlZS6gaFHdmr0TyPAunlK1vIcV5j/2b5KNdNK40na5U/t+ZZ+CERYqM4THkfkCFMxM01K/Du4s8W3AWytvfy6dDGzKV4vY4U8gvjf1mVatntmiMojpls7yDQd8moJ7c9w4/2Qud3hG8NHiIkUUbOPlk8Mdh6M9DOVl1hkZ4UHXU77UxoZ9Xk6ujK8RHQtgc/1LhlkfOSXmvMuqz/wDr8zV2mpR5YgAAAABJRU5ErkJggg=="},
+  {"id": "run", "nome": "Run Funcional", "sub": "Corrida + exercícios", "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQBAMAAAB8P++eAAAAMFBMVEXs5gD08gDj3QDk3gC2tgD8ugB/fwD/fwCh5QD/AAAAAADj3QAAAAAAAAAAAAAAAACExpHyAAAADHRSTlP3C16fAwQCAgQBAP1eMAE3AAAFHElEQVR42o2WT2wUVRzHP7NbNj4nkfUCLYlQTYjAqTXR1hseNshtZBMqaSL14mxNLFNqKYMxCgemQIChVHFiQpsYCJAgLzHB4MTEmyGRUD2YkIr0IsQodTR5Pihd1sPstjP7hzqn+b188/39fd/3My7R4tOuz6NRv2YaLYHog5WHnqhZbS1hzoZfybrUKDMtCSdmw7B8T6/I6P4LhNsmWYmxKy8BKisCZ/KAulJeEVj/tXYdpe3mydiWZPX/ANoB2zkMmNumngDU04GN8fwsoJ4U4zfu4OBfl+ZvSBRWu9uy13agD902VQhYKvPFqlZALUoPlSkB1MF/fs0HLWJcuHh93gyrxu++47eIUe97834oq4bZEeO03Qh0x0+Yy9aN321Au4FTH6N2NszKhK0ORD7oU3tEPTBTklAwa2BlREI7G2a2RH7atfuhRBXosmpRvtFGdmJW5uti1ONzKF569rdl94vxyNWVx82ZFNf6HF4+ylIehq65FFDru6F6fNTuWj4yyrY4VSLamnY9YWJ1nA8GZ6q2RXkk8I6r4p/fpRinb0rV7QidreEU8t3S+pnMWk+kGG91UnRdKMe5KN0FYn5GbvJFKmutZwo9tg9Gf0zYHmHeNsPimJNu4cUJM2MLYKg6Bccii1Cqx7H+LAF133G1yfXBjS+06t0zAWB1tKXH7Ksf/siMCUCvAVDFs+6FjaCMqk7VGO2dc+d6rwGajwF40fX7RiysDjc9j0HJ5Ps80HaqH8AaA4Y2Fl72/NSEv7c4byIj4NzPMYETIHZdfGm0NuRVxuxz3QprFejv5ySgrnAGes7stxv00c1bmUdxHwGOBIM24l27/nItZJn86LaI8m5OApj7Dt0Jvt7+ab2k6NyNXeuP5P7O03W3NhB47jJfzbUzTvnO/mIW+qqjE4byphc49UBxwgzlicdldHZpus3w5gHPSQMXvFmJyebr8G1iPsNfjnhpYLma+xxtr/UnkPLWqJNKJrsk6aP/Jm+lefngqylGI/6PZrSOZAr5Y08KuDikAEv72bjcqlCo3a50HYVYXQiVMcnVqxKg2HWsAKZMPDPVgnucVMWOUT/qBFCPh3e+AM/EFzsFFI739lpPMLATgM1uAA/eAnUlquu15wba9TWx57PChg0m4HYO1EmzdoSPHn4oQR3ND7BQKUnUjinRVMMXKiUJhWeFj5P7HApbIr+php//WYIyfAH6LihjTDTVcLtvDrA2u1D2w+pfI2NlOHjHrNEsGJYkkyBMMA77pWkJxY5rgDMEhU0Xmz2a2ts33y8pbBkTgMh9rjIHcgngUtZ25n4IasfU9a2g2R0W1uE3YxRrLgDWFjeWJFMZR3PN3ms9PgjK6h7JxWouC+vODzQDjiwCVrc7PQDY/u56wqWsX+mUqG73vQFAB3tNq+N801VB9+2GHRfOnAZwH94PX/dE0y3luz0mhU32YKzR90O+dJqvM9c6pcqMxcLQNmGC5TcD2vb4bGJ/qDTbNdqAhYB3KPQOVqNadFTysiQYcyU3OmfsrRGKXXmLSraRURvz86a1blm6enp2Q7kR6BqmZFuiHMLpxHj/kwbXngLVey35cEeWcbIxxuwp4F5yufNPc/mw0+A6N72R/tUzydOhjVZmqrE8Pyzw4NNkx4TYe+KnbGN5Jj+wKmlH/v7h9lwjULcnNKamHF6zFlYwjqePhefWAY1LoJ0pDiwtOy2+NkCIgejp6H8A8UTpqZXW61hxnc9W3MP/A2FL6bW5uZy+AAAAAElFTkSuQmCC"},
+  {"id": "hiit", "nome": "HIIT", "sub": "Intensidade em intervalos", "src": "data:image/png;base64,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"},
+  {"id": "engine", "nome": "Engine", "sub": "Sustentar o ritmo", "src": "data:image/png;base64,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"},
+  {"id": "skill", "nome": "Skill", "sub": "Técnica e controle", "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQBAMAAAB8P++eAAAAMFBMVEXs5gDy7wDk3gDk3gC0tAB/fwD7uAD/fwD/AACq/wAAAADj3QAAAAAAAAAAAAAAAABoCiGuAAAADHRSTlP2DKBdAwIDAgEDAPyfyz1qAAAFLUlEQVR42o2WT2wUZRjGfzNLFieT0MUEaLmwYPwDp6UcGnryshoOJgPEIhJCjYnDFgpTqm2HREUPLn9MmbaBZlSExhCEg44e9DAXbtIDuvFPSE1sVw8CIe2uh4+vbNldD7s7O6tst99pJvPM837f+z3P+77KDWrLdMFyaLKUACi1VHy1qTUDrgqe7MWFeYgbrYBS5nzEXrMZoxo8jemgF62WQO0RQMRquUdLASg/2zp0ixUwpstHAGVpVStgpAxQjrRkLHpi2dD1U0/HQZS/awk001mE0XGzFbDoDuigSlqJwno07wvlkYnmLHuYx2cO6uhi2EWawC6jGfB4VPeAOXthpwtg4j4Z+Op3HqD7Sf/lmQXQXAr9jcyVPUr1sFd5TwLgDS64AEufab0NjPbD2o9+Fa6/tn0WNEc2hi7k/YYN+Qjjtg/SWsQJhS6Ua5EbVxKUL6Ihxv5y6BP4IAzQvW+PffpSw83sj1cJhYqn6slkUve3bPGSu//p6YiG93gtV/uvXb7xpRyHHlx6OvPtlgynp1DsqyVnrYusWNvEBelNO2HGQELqhIkrLSNLxsU0PM3Z35Ce4CwKLmjV23PZ1cxc4qvisuZSS9UXozvWuxK7iojZC9Jqrsfapy5bEommTbcJcMlJAXAguv9FkLbrGU8G2kolicplmdqUL90bPtWEMfH3FQC17cz8JQOYs5pZIQ8gKNzmgA+IkzefDNzXBqCXqInyzpWq14FEKgBKq+DVxR1aldP7yYBxLPUfxFbbAUw3tSmvLLiVTqGCPVqXtzAA424vIN3Dl36c/SM3fM6qMWbqXIYHQnG0Spc4oMa13+YunKswFtJ66BINMDpsoJBe4Ln200Od3DpqVRhD1210zoCa1oChh2y2QRv5KBOL/09mkVkP8fUQIGU+cqqQGkkzwJ+9gEqxFOD2bIiBkYoAjNFlfzw/+9OwFiu5Fqho9rpa4B3pLEI56wD2qGqezuAxZ40xLEEFma9cmNh8dEAXezqGABL5sj3KM28muGsn9jig3KBQPugDiN0d688lu/uigKTt5N1c5Bry/b+upvJTGipEryWSSUAvP58Rkb6hivKNu2N0WSYflgbHdduq+npsBg/EifuiO+tU62Dbw/zUwEL3ndy2+/PdsV4ViF4fiQqEoc9ejZhVw5dFQo+8vcb7wYFRr5bHfd+nEhgCny47cF2v4LGjq1rYhdqu3x8kI8AeM+gJJUsvT1iiZHoNdn3ltN6mg2ZXDRlBR5T680Zi3IidMMjUgNrwOgUQtfpaVIQcZ+sna+1+ffa8nq03TbmYK4OaDiJ7J49zy3JlXr14TF7UAqCjpXMheWhm7pvUplOqVaJsx38Jzz13tr615BlttdjW+p8vqwcBtY2cEnPrMts6ORFWnMyW3OGnwduxaoydWnhASk2GO/tE8dD0VDQV70vzntoXbRDuTAwRlOzo9UTxXSaHHe149oX+BoXLdAzVCRL++iBzaZCnr6gPtIYhznq45CU3EiCt9RldxktZuu+4DYyPY57YbNTb+tmBuCjNZtl8RGuouPLcA+hI1Lccvf5Bp++r28+84zQAIyqwFK6M++yRnp52u6qThsHJWHchfDtp06VQq9P1AQlE5HxDrdJcM2g69VNLNoqzzbtHOLSxOBVdwcjFCbF6aCWz2eB5tiVWAJQXR71oZgWDpqU80qc/bz6vB4zaGo+inbZaDXGSQz5i7wZnBelJAvecrLM8UDM78/dBZGKtGF2QFk+tbjloMvnrhWWH4X8B4yP7QDX5o7AAAAAASUVORK5CYII="},
+  {"id": "power", "nome": "Power", "sub": "Potência e explosão", "src": "data:image/png;base64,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"},
+  {"id": "core", "nome": "Core + Condicionamento", "sub": "Estabilidade + cardio", "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQBAMAAAB8P++eAAAAMFBMVEXz8QDl3wDk3gDk3gCysgB/fwD/tQD/fwBVqgAAAADj3QDt5wAAAAAAAAAAAAAAAABT/GzLAAAADHRSTlMP0aRcAwIDAgMA/P379RCfAAADKklEQVR42u2WPWwcRRTHf3O3x2VScLtpSLBkuSNWmogC6bpDgpTgIiRxA06TVc4gDoLtbIOA5hwXviFOpIwbHBo7dmOKiJhIyEhOaekqkEBGh0T4anZThLexHZbibOt8vmS3T7baj5/+782b9/6zypLtyvEcfCZAyQrqjKD4kg0MTjqZwMdTrTGcDOClXH8ri+JWfblFFsWxeEWopYMifbHNovjJ1eOxj07PsWCjePHuSZU2rpJ/JQL9W6riyoJyUeO303L879u+EIqjhTTFnLl/5ks18X76qrXlavEXnaE8PkvvKpNhC03+wiMn0xY2+n8vZAGD+BAmC1j553wh03AN/TgGoNIdVzQ8NbQP2gCBebriT4MgzXKaAYg/6M9euVVeRpb91SeHHi3Yiy9PIp+O+NoMSW/Q1/XgutiVJER9Pmk3J9WftYEeOfoW5NJLN5MIUMW3ThgetvRBUHS1/0FplrD9qBI3ovi2PRBagvg72MUg8ULYLNeMcyC/E+G+NyFA1F0esfWbSbqRyge6OjsV7fv+0e7NXmhpzumZ6h32B1ZFNwK3VdkDRZfLUj2aRF0RXwQ8qe/NjAT1r6N4oRQdyO0B6qxg2qCM56cm5yDcz7kR6M8a56SuwcF/Y1vPyMJXYbeWe75BqSnj/SOBAUcsSPV4o1NMuUBICeK6hpoBnODRAMmC26nnJe8Z3xJ7kNRqzXvXABTfHN4pv3J3du2v6SbONvrVD1HTTbNTxxkd7kB/+C6g3HXd/iZLQFTpLLhykzOet77bSDK/CnCx2bk05zFQvLyuJ8CvsLZ96vvX18wwQE25EcXVIeDubaNMX8ILf8PoNl2tKWowUtMDxTkrGpQ+0lAPR95cMz1N2T2lDb6tvtZ0zBf8e0WfPt3raINosfjxhq3ekV8dMYm7ke9pobUjDTxuJGePJvqWQwL5Jwz3AISgFpNIkQM256W3PbXrk4QRNHPBhCod1j3B+brrAcrzKKF0vBJxOUS5Xc2NKmEjD5Jzx0y8gb2R6nvWoLXDD6kOKYEVrazc67u/BIWtdt91nJZbha13li7w87DUhivq+T/uMwP+DygmLNewhnw9AAAAAElFTkSuQmCC"},
+  {"id": "autonomy", "nome": "Autonomy", "sub": "Escolha e estratégia", "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQBAMAAAB8P++eAAAAMFBMVEXy8ADk3gDo4gDk3QC4uAB/fwD/swD/fwD/AAAAAADj3QDt5wAAAAAAAAAAAAAAAAA1BT9LAAAADHRSTlMLn9hYBAIDAgEA/f10g93AAAADqUlEQVR42uWWT0wcVRzHP2/ZP8zJGY1/amLCSWK5mJgmJF56aUhrrNUEWWJM4GAHbdoMTRCmB9kmJkNB2kEOZfCwCYYgeMGkh11OvZjaeKE9mHgwQoxQDs0+PPDYXbbjYXbZpYuzc7Ee3NObl+9+f+/3e9/v7/2ER7RfjGcBVFZE4H0nGlB1L68278abt+w3vtho3hVN5VF0qQ8SboTQV/3ii6cjhM6fkGJ+s3VoRVcB44zmtmK0YjmQJ2TL0GcfSvDnf2sVWnFSAsZ53HBGK5YDkC9vtAh99qEE8Gf+CK+jOpcNFqVFKxR4d6y2Gj0IA6q8Xq2LL6assDNOdtYKWFoODf1k2DB0EIaR2g7N2m8fYwySZ95i5/iCK+uw8l+Pk3pU+6is9B9hVLZ3aJcuwIRAFm39ltvIuNqTyWjVO/xmnNTvWpVxqLvPduvJLPVMvRA/zqSWtmM79dCmt5Atbh7vZ28vrbwqo+kNZeQ/Gd8vveqZAbDiDa0VYP1Ss+/NMvhzo94qxDm4U1orAKdOKct9qmN4CCh83/ul5ca4c+6RD/hjt23nCKeyvc/mM0BhYdEhTs9EVgLFFS7a0w2cvu3M5fAlUBxLu3Hz7Wwg1QLze+npOuEPzsKkL2sJmXFGDxMuiO/S1BqUemfpRqEuAeLae2v179LK5kHtgMX84T7Gn27c0XryDf9cvBeccuSrk3WcGLphxbTLtzM6IHQAea2aTfl6gNMBkdxacmPMmr2DQGrXAPz2ZSsDMPMKgGFIQJ9w+omBZ3cbIHoHdECOuhmI2dczgLE1MqBj9PbZgcyUXcxJbUtNZSUY54u53SvXOiWIZNp9cGG3fctyA/Vo06XBbNHUJofHQaYcUtujq0Ay7VxKvp/88FA9tNkjw7jO578Y4H+rDQrPkGBMTNkJmHC8unDd/EuVuObMZXRIXel4rLIg9vt+dOGTj+43WqGcMD0wZzsl4uaD53ZyEnFz3UWR50KjuRKXPcCznr8Fj/df/0tCe98AaPRoRxvArAWgtnX8yZlfdRAX88FVPt0pXAB3BhAVRwe2O6BmWqDt3UatJoZ/Pk1ir/LxPqnu18J6T0yH9k/bAD+8Pzr3dHa1JyBsLfzlugW8aVVlEwaMARsasB4OTFR2g0UqwjMcaH0q0eJ19avqP4g4fPiRp5REVGD5PxmQ/sfAqDcjIt+MFhW4akUE3v3Xy9PkGQMFwjBbAMuY0PGTie9orWbcyGdUpqVAtZ6an5l6/gZFP1LfJ6NZhwAAAABJRU5ErkJggg=="},
+  {"id": "wod", "nome": "WOD Community", "sub": "Cooperação e vínculo", "src": "data:image/png;base64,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"},
+  {"id": "endurance", "nome": "Endurance", "sub": "Resistência cardiorrespiratória", "src": "data:image/png;base64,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"},
+  {"id": "demanda", "nome": "Alta Demanda Energética", "sub": "Foco no gasto energético", "src": "data:image/png;base64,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"},
+  {"id": "calma", "nome": "Desacelerando o Pensamento", "sub": "Meditação e atenção", "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQBAMAAAB8P++eAAAAMFBMVEUAAADm4ADz8gDk3QDk3gC1tQB/fwD/sQD/AAD/fwAA/wCq/wAAAAAAAAAAAAAAAAC23mO/AAAADHRSTlMA+wxdngMCAwECAQP28gpUAAAFKElEQVR42q2WS28TVxiGnznDJAFB7AlUXBKPj8cgVFUxE4dKVStBaNg2slKpi66AH1D4BRV/gl1VseoSReybhq6qSoBJURsgOCcOhLQ0k7GplEDiM13M2B5fQjc9mzkev36/+/sZOo8oxU/Je48LrgRcrC6k6MRV3Mn0DcCYHK2+h/MM+elidM2fl9a+SEF+WuJGV3FZiv1w8vR0KwghxWW5D6U0j0Z0MdI8OpBAGq2bZXy2Yj0DRL5RAQ4eN7I/6z6EpdxI5JSMc2H1N26JY5QABqx8MbrJAyOi17S0U9WK0AydsBViSyP0wKncqlZdCbeqqqqZsQhfKNCFErr0Tiz4PYxuWHuzazU8H1sBYku7Sg+M1Wu7McCMn1d3Br/6ZeaQL1Z3AMKTtuH8tZc6bk0tdTAKw/a1MMYXMYYByAbqvK9fhsdTv3f4KB0tcbxFx2xFJx46GDM7S53B6LSjrbUjN1Q7Xzrz5uU77TRTeSB+rWp6dkWpZGara+NTt/YuqmQwonZoV2///drHZDDGBWH21P1NURsMEqZNEY5aVZ2BTCaC1QGqyzprVJM+ZjKOhyhoKDQNr8Mr5cjCREcwFwjKNOrAYhM4BrtZSfm5k/QxsPVzndueKlOrDUV53A6w/Nqften1dNAGpsfuh9JABYTXjQ3AWN+EkKEdnjg7Qdu0F5pgooC7CqBwEtAzHoQdPs6VQYUKYK0ahxKfMO0lgIJG87e7X0gwlhXAnNKt9opLGJpQia6Lhmc261bpNm3SgIGoMVdXf/JH1CwAV3om5vOYWbjk7GOXbI/ZG9ELMZUcMDnd9JW8bdu2fawYS4EwPZkwXQpMAOGYl6IpaaxMOy87ZsWIRWJFA3JtuG3FPOzNgXD3VDJqA2CgeiHhTuPNXcDhZTLq9RXnJoxly8kAtSOB4UYSuBdyG3SXgNQFVOnontBIEYha0KWDGyEDB1S3miGM4a7s1nSvhv/HEmgrRQAHWnPVPG/D/bbCe87/A9R9fARwdrqAJ9JBP8ZvehjT/U3PyaQBAYzQb30IUjDxsPVFCEag+zCaBtDWbC07ypYANgDqXvOjF+wH5GpXQiCU/YDyNphtJQ2qYFRme4FWJQOaduKy0CjeudIDHM13daOWsPLxD92VEXUNGMcPNuHp8XuD4H/QLI4ArkmYKUBCbyEWk7qIm9UEHgZu7e0GwLuwxTiSWhoCzL8buCsR45XTXqW0CiAS62P4geMBjQ/d2YqMgMXNF8U7BYBMoi8Wr4k1gGrlzul/BsFAGPZ4efI+MLGgZa452mJLk/eBXH0TWysTQww8HXwFTMxn6+2JDU9unVke24ZgW5zb8pYETib0AHLzriKXzOMzd/kowLiS5SjhFTBTD5iE1YQUIgosHwUW1wADIY4Apof/wC08apfHCByVd8rxXRtAPj1cBij+6G4lEp6qXmxGlvOVAUKTizfo9Ou2nk2sxnST4dpTMCG8tSQ3okjV0icbTdw9HV/X/9iUQdTEiey9+SiqzsRCy66RptIjAPrwIwkwMX+u7YSq9FGKcOqxBDF/OlH2m61xlUaiac/+Wkw9//L79otsoJrAwb2khOYeYCa3w/C3V5od3rieVOXgU9ExjKnv2kph6eF9lfYwKiEp0vT3wY092e74b6bzfn++qqOSUxgKf/TsRjesONRo4try4lZEzklsLvPclq+wRlWP7Lla4drY94FJP9AKkW+0/rl2LKSSngOEtLcqIEq/7aq+QgoMfb0AWoHrPX6nOv39FwutzellHomIAAAAAElFTkSuQmCC"},
+  {"id": "velocidade", "nome": "Corrida de Velocidade", "sub": "Tiros curtos", "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQBAMAAAB8P++eAAAAMFBMVEXz8QDl3wDk3gDt5wC1tQD8tQB/fwD/AAD/fwAAAADj3QDt5wAAAAAAAAAAAAAAAACB8zNfAAAADHRSTlMMnl7iAwMCAQIA/PyrI90rAAAEpklEQVR42u2WT2wUVRzHP2+7bXcwkRkOBjRKXQ+y1ESCBzV46EEhPSi9lLYX4dKMSFumGlrGRLoecBiaukOxysRDSzxQ6KEbYwJFDo2pF2MIMWolmgooAtFk3pLYt9sC42Gmf9lNuJLwbm/mM9/f7/d9v3nvCZ8HGwkegQ8bqKwHAtUpzbEeAFR2m7I9a5l0eVBNOO7Y6IBnAabm5AFRrs3Mxh39I2Eh9X7XAQ+U7WjlwX1Dqn8kAJHa5Wim2HrvV7wKik8NS6GHUtS2wJpR1LVqkvdjVnFbFiPo+YBQy7zN5gC9Q/PuB++pl/rCFmPG3zMuA7fr8jkoZK6UCa3YXGh3QVEfIKqvZiS1O/1y9lgfFTXTNDXb0gmrXAl4lMlR0y49fkPzQD0BFE8GECbLgXiq1QcUcxLCAIT7/IhfbmXsaJUHw2hqIG/5Vjkfle0B+W/HJUCq+5O/5r2yIAAdA5kgyvlqh5YYfbNSm+1L+nFkOeSjy0xyda82TDZMDaGG3snJ6GFKNyEl49Bm8k71PP5Slq+W9i9MZovd6458vCJHZUGiDnnIdk/3RYJirUzNUD97PRkTibqANGeEDvRanjscc7mrudBO5FsjwxXPykLGQujRZ9oXMWcUf5lnjfpm1tGSABoHgcCENEgOidMx1xO43bp8LhSWH+c4dgHNW+yKJ52Iay555uAmKcKav6uWipn2aMoDzWNefWT1EXO+w7fW5fRbPVuaomLMNybnd/jQCLDtvXPRkkwr20fd1KX+z2ST8DHjoCaQhi5ERgKImlZHQ1F/c2CPhvAj+9JBoq4XA9SfU1+Nx97UtCofq5hvxUP4Vmnj7RP6QSCVBbp+X+gGMNSM7d2tsgaqQPiYAGkCgMQzuyd+zC0uVan7Xx/Ts6NfYWWjmYMFAF0C1D79guX5lhdvKdOfzdEkJ6u3Tb02SeO1nATB2qigdhnrJIG6OZJS51PaaFOJTACk3jqvSyA8+YcVeZJU+eR3PkCjssC3HhsHxIcntp83QglzbkOkKHzAJB1AulccvqRt3Q/Utr7ctnfjUT2A1IwWKw4GiTNa1gCOZaXmbpJgdDnajc9pWT8iCZMLOc6QPkhkTotTcnNgNGcvb9mQ1wxPAneql0Ivjr0bhiVGr5lvQjGWDSWiOu7tpLJomLrD6xdIVr8yEUrE7LTpM28nxgNA77oSV6350AY0o/gylHErmJp7WoLQm7Pako/x+Gn4rMSgq/+A87VfcoclRrHdzTetBu9eXy8RPYFteZYXbc49gX2qDVYVY7mbpKhp9SYbKPVt7pNGsdPmbOPC6wVFE8/NidQup/M4VvpMKI3ei/58x5InC6DPu2cLqR7HPg7IAKPF4VTbMu9i0CqtHS2kOq0JDyAFytlXNbjc4hhs+H40LPXYUaeoGb3g/DC0cnuLwbrbgWjPmlEoD/ht9Z4dz0fWkXInF1OS4j/Kg+gc2t2w9LjG0SrdAES4/BwXP1e6KkguL2po1rHwxUqhqemvXjqTLh29iFdWsUGyLLJz+ErdasV4rZXI7FymYd1Xy0Joje3LW92xvQqKqJUSSqtUtda58oilkuKj++NDC/4PGmDgH5PbGTcAAAAASUVORK5CYII="},
+  {"id": "vo2", "nome": "Corrida para melhorar VO₂", "sub": "Capacidade aeróbica", "src": "data:image/png;base64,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"},
+  {"id": "desafios", "nome": "Desafios", "sub": "Superação e competência", "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQBAMAAAB8P++eAAAAMFBMVEXt5wDy8ADk3gC5uQDk3gB/fwD/uAD/fwCq/wD/AAAAAADj3QAAAAAAAAAAAAAAAAAP01CSAAAADHRSTlP3DKUDYQIDAgMBAP0Uk6sQAAAEzUlEQVR42sWXT2gUVxzHP7M7JrwM6kqL1YCySNR6aJteCt4UOk3jaWoLggk0/YPrppIs2hqmltpS2sHU2klTs1ksJSkkaKDy6EXSEbs3URG81GAJZUuLmiq6hY7PTbKbHnY3m2xmm5zauc3js9/fe29/3+97o42xsifEfwjGVgqmYnLBm16TSzxubTlxx10eZM3VtKtiqWXBaF1a9t1KOVPuMmBG80x++NJWbmKZ0lgeJr8/cleyj56cvDuUCAZVYuGb4Z3/8UQgGBfOItK08oeDQJVU9ucLOdm0cVXQYuzp+6H3KG+zb+mdrhJBoHpI4U6khJnsjquYcANK5/oNz5sjAbCVpsZ4fDwVuOEFDdBLpXfHcZI1/utQN5AvTfFWvN6t0T3xQl8cv14AKJRwa7SZSnIAOJcDEAhq9KOyp5uznsnuWy4o53h9LhiMb+9tv2j4WzIdAkjMzYz+HQjGUuoDD8zGs9JCuTtun3lpaFUF1Mq+VmKwcE0CZmPL+BdH3Ol2qWVFAHhj8AEegP/KOWU7w5ektedGwKpnkg+9UmM17F/vHM8YVvSyCLDrbL9RHpKzd3sznr81KoJ8bR8Cs9zWhZ89X/sUoiyZowq3A4YETAyJ/9oLE8/9Ek0smaO9LbRZvz8D+CExYhLaEO8Jyp5cb/rpvz5DAtaGurej8uWTVVxJsasB1RprBnzNEai3Tr3rJoLAHXWntQ4BYDXaCpFMuFg3A0rvSmPrKg3gKHBiLsggxQxkN3fHAV2kIF7awcwSUGENpz6U4MtTmS3XUzNLM6MIXon+Rux1wPAv8avx/iPcQFA5a7Vs2ChGCJiT2pPF5KsGQ1qbWttXSSZaTgWHfaELsagDCoUleRUCsAX+griBUAhg+9SJxOLSTrhdU6EyJi05B4BwepzFiuLoi7vcvARMUza9ib8jCQrV++d4bPH2OILZgiXxmza9kRo45j+VQwmu+oyNLgaFs/P7HLD3LMRXYzXuwm5MGx5mTzZVZS637hi0PpPpmBr1zDFUuN2QQOt3epWvM3Xg56dSSNBz9YkGQwLMviMWnwrKuQe0RlEt+PkuxNZi90hRfWiGgbbLGcCgVUC6NB6JBqRZbkAQKmCtE8rpLI1NRKoUb4Cft6FwBB0XrXzOhKtLPwvWRqDeJe8mUl3lBi+UzFMunbpZ9BXnfmLOdmPZssD5TmehYi6WlbTawJWIlHdjlYChwV54uk4MGFhPJEE5azHOc6ZyGE7qqyuKKpmVvu4Wf2iahpWueNCbbU7Mg6F+A2v9BWCV/VVTxPIWelVOVUoXuktLQamDHD2zyATGxNC8ok1pKYynOHivyi5aaF4xepu9wx2AaomFH3hVoOgSblFR7XP9ucMAdvfYN0a1AUd2zit+ovw9WUCprN8ml1j1glV24Un0fQmAPsNYyhnhvUVQOR+NbLMB7G9l0F1lNlQsnZibYVMWDs30tx8LAmVnNKED4rbnT0Luaw4YwdefSKV77gh61PNDNUDnj+IcIybTyVjvw0ttwZzx6hp0yAv3YFv9/tEBQ9a6edV3iRAccQabkfWD12pyjOxEJ+Yez+AhTe9fLnMXIjqpgXteMT5rP0b4NOsiK7pdr9OGP14R+Fhb6SeAzsXrK+F6tP/vo+IfFibGgQElYLUAAAAASUVORK5CYII="},
+  {"id": "comport", "nome": "Comportamentais", "sub": "Foco, disciplina e constância", "src": "data:image/png;base64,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"},
+  {"id": "military", "nome": "Military Training", "sub": "Resistência e superação", "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQBAMAAAB8P++eAAAAMFBMVEXl3wDj3ADk3gDj3gC6ugD/uAB/fwD/fwD/AAAAAAD//wDs5gAAAAAAAAAAAAAAAAAEBILtAAAADHRSTlPqG6JWAwMCAgEAAv296DbjAAACqklEQVR42u3WP2gUTxTA8e9s7sLFvbgzFpoI4hlB0IMf0cZGiM1imVMQFUFjIZ5dooVnfj/wIhKihZpCvWARopzaCJukUbeyEiwk2IgI65/Gi4U70ay7RnP7K241V4lWNjfFNPPhvTczDPPEBL83DFqwBVuwBX8HZuWvzbfHCVzU8Cub7ktgaQSlQUkA0TQjJChVKglIIfB1xh/pPeBH3bBULfzby/LBBVfD8sHa7IDPtidACjC/6Fsb+79WKAJPn7bvh8q7UYAKxaDyZpVTAzEhGAp6Lu/LMR/mgPrVU8D83RF8mA9zeJh3azEpCGlThc0Sr00By40DK+SSnYj8ixyN1B3Uj3hrB6J2cRQYPjbayJmkZsrSCQQejAkzOyAkOO3l/3YV0sVI8b6rVoymOSqmEhjCXhlr5nb70LdbXiDS57cMMfl851Dcj4pZiYgP9GqA2BdUnpnDnvHqYbQQgC+bISB1Ur0sfnXtfiuu2jM63XzXHY31BVCAsvyOKq5Q0nTqoyv3+DNi7HxLF7LGbF90Jc2e3IbLp4PBd+t+pFmBIvPoOqUx+krrb4YjOc8thPvqWwd1c8QQlg05fv9U3T9pbfInbZzDjg2GM1wuN8NuWL0YzxVc4PhL1waCAsycM/RVDUKAjLUhLB8WMx+qJoFt3wxsABycevFE+S1SWD74CzIV18YRxcq9ueqZl25gA2YIzBzin3JsoalNvqpfDMtM5V1MZ1Pe3T6hduRd13VxTMzZvGlsVrfpnsq7Du5Mlxhv1Lt0pwYsXfHosRDENeOaiW1Wz5YGAciI5L++8VkC3lipBy9ThmhNF0Bw6XWy8ZTobIO53mPljwAZPIiy6Ruf6kKjAKGA76lY/GkHIJRSSgGdnRLAktOmms6aP5+xaPUULdiCLfgX4P/6+/h6fjKkHwAAAABJRU5ErkJggg=="},
+  {"id": "coach", "nome": "Treino com Coach", "sub": "Orientação e evolução", "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQBAMAAAB8P++eAAAAMFBMVEXs5gDy8ADk3gDk3gCzswD/uAB/fwD/fwAA/wD/AAAAAADj3QAAAAAAAAAAAAAAAADK5jVqAAAADHRSTlP0DaFcAwMCAgEBAPrNC6oCAAAEgElEQVR42u2WTWgUZxjHfzO7iUxfTDaCNio1mwimFkpTCi3x0l6m8dDDi1BElmpoC5sEEkdjY0dKszmtDUWnlqqLoPZjkUSIb1uIyF685dS6lzaVol16qJalcVp4nXyY3R52N5kNgrbnzPnH//l6/88zxiRP95msg+vgfwSDq8mnAyfeztwEIPoEwf0fGh8/DXh7+i6ZgvfE0Iud+ZyaST9Z0TCEDWPlBS+sGAycWws+AuJmLFav6J4lmakHIyUdN43DFmCsuPDR0pmSu7Zooz8rzebu3rDisYc+x/01kgYiZ5MPhw6Cy4KeS2skhxREPm+sa8+ZBExlnLrII56NPeXUj7AM4NfpuadPC5R71qkDHUDG6gTHx/NKj91LpkM5Dix/1g9m0gqBjjGXQ25azI7HemuKg2e9UwrK4RQDOZdDmjt2vZvK1/oYWH1z5NCGH1IMzD6FHr7TPtb7VWNVcaJvjpyWpCbCOZYBysLDGnEqOS4emM4hicuWP0Oc9RCQMY2z8npGGgVSGyOe49bVghYRVHmO5kp7gpNFhWKr67heCOzSCtr9BDklKoruFgXaDKzR+0lrFc3HEXs38mxCibsXMSFI59FQblj4vWl3uBihddwXTZWyouCUBQKspba/xExoNF1/SLFZzKNqdu2OKXo0cQsREEoy7wtVzG5YWQCL+wtQkqTT+aAy8VrDC0glNxQlGBBlsCyAuHjzJeJ3p4urDvQOKUnEM9+xaXe9KFbjBWA716RZEm+1rgR3PhVg73GsTXM704uYwSdFtG0WJCpeVFPPrCi+msraOlLIpM1XmpIjmO4gGrP1JEI2KcSddJVbOlDc12G2nT85Gvxwa/J+YLQ8UOaRMs23MNouwN6L1fdz/ZoPQvPdAZ3DZk/UGxCctwGzuc4GN2JXZVZAj7Igp0+YBmiZyylRakGiS7X+pAs6m5AAUkuImYBQILJ4prZldzVygAKt0KpEQiNno0ZtsIpCB82DkepjXJa5AC0YKhABwzOHsgASkFOnWt3hWo7fx5HxBIm/Y+ZGoXe7ppWywdaSRFeCILky6+u+vLEd5jNnWuNK+kTTjGppNi0x7/bKL1e95TEqNyu9I8nwR5hpy7TcsfdebkXpTkcZkZBj3LFdIH0r85zS5ctESd84x4VfkS1teve0XCXTbrpZG561eHReb7uNMUngRJYfqCMLW/Jb3u8KL4Cj83pbV29gHDS+bqwsgKVSX7B35kHkolW/RQ8a3zTgGF+MF6o7/KdB/fyMR2f9wnWH6P6AIGiQs6mqXc/FzOMcZjaoWz09vpiFBqOIVQUxisawFcsZmbCtG14XWeCYpdQG72bF1yVlN752janhsLmOPVR6awo2I35LZiorJYY6Ig/Z8G3vquIbPyN+SXr4NooTfhSC9CFb6FTLzuVCKlS2jy2m9sE/HZbkBYxJSLbPFYhcWXMQnIW2HzEvWRA4WLWD1B+/15nHm+itY5Md9zyuq+7e2uW64vc/5mImyRBYQOBEG7yq4sCLt73HoavLzVj/I10H/zf4L+h2vAdTu98BAAAAAElFTkSuQmCC"},
+  {"id": "core_corpo", "nome": "Core (corpo)", "sub": "Centro do corpo em foco", "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQCAMAAAC5zwKfAAAAP1BMVEX18wD+/vjj3QDp4w7j3QC6ugDt6Vj/twDz8JF/fwD/fwCq/wD/AAAAAADj3QDu6AEAAAAAAAAAAAAAAAAAAAD5VolRAAAAEHRSTlMK/5vnYgP/A/8CAgMBAP39a4W4aAAAA7JJREFUeNqtWdGCrCAIPZOa09w78f9/u2qloGhtrQ/blHjiAAK5+J4PQF7HwpdEYMPAVelTCUyUxoRL4qd8MRla4zAGC54Dfiez7sNM38eAgSWteZC9sGA83HfigNNjQHwNBzTPbSgB11NHn2s4SQ2fUva1Df0feDkjEuGxU4JGlseh+4utN206hr33dQ+8/IEL2w4+uMGauJVNiOp4izjxW0C4ZkdXkj1d0X0aU9Z0DFvdRAGPq4Ax8U2GxDDyPvgH3cVawkqLRqObHlXAkrBGIyipOAdKfrGX8AKiVcJSeYUzdA1QTRVQLLheBFxXhTMUxpfxtFyBBg90GVArCWgIKxac32m0vor5EUNAWUJ2Z75f+3iTQtqNAGWN29ckrHlOl3PSkBGjEN70Mxvuu90xwKcLqBHegF7GbNdT0hC/j4hhjjYScGa6qaQhPLwLxdySPdwBzDKRNFTAUuAIZTv3AENqOF4vSEMjPDFnz68Ug0TpwjRk8jxJoJSQQhisvM/CDxmQTOkBRHVFQ3ibtlRRJkk5uaKoUEoMWsI2zuaUo9swZS7H11SAEITBIrIDmPo6p5BG1RPtUy67pQOYVGJqTBKwUDyUz1lHteHRhWVDleRdAeaYyqLzy/B9OMvMepCuAXNfma2b884cEk0YtKbLAWh3QMDqgIcNmYY7Z82GfPm+zlROcQXwn3yiAubN5mpFGg1NeYXtA9ous2PCf2tbLLufVMCy1VDZvtaH1e5l81NIDskpFP9uyYGMz6uP6LCVhjmQechPpCeHwu/DAKWGSzvjt3eQDGwjZFQ9+rpvj97ChtIsaC1V8lht3SOhGa7hLD/4BoDM/76SNq885iZX1dGWr22Elt1He+uw9yKELKKu6r7ri4/WKfKukPHqZez4AYu27rOeW34zN5ZXAFmZKXUwfFUohT1raBvKMaOaiKeIpwW8yDpeekl2dXn1sp2m2PBDA/SeV21RzImbSczFGsHts+SveYqTpSLLBhCoYMSJlOiZy/dAAiSt9/c1StUQy5czjGMrpZulu2j0vQzGcgmJhfF3tz7AS38c/SBcjluATkTKHwDK/k7e3QL0XCfv1Mj+pYacpC8WNbcpM7+C+3x0eoNh1LDIQy+ybwKyyF7vAxLfvcykGJyA4VrUOJ5uyQ7cjItxXTv9loYSwF8LxIuArjLBQxsmr354H+5uBXaqMuX0+jjRpuH5+Dh9me3Efm/59yOs4UYZHkiGue0g7n95FB4sZ4vOJoHq/yCf0ZofUW8dXNe6AFYAAAAASUVORK5CYII="},
+  {"id": "habilidades", "nome": "Habilidades", "sub": "Domínio e técnica de movimentos", "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQCAMAAAC5zwKfAAAAP1BMVEXi3ADk3gDl3wCysgDz7QD/twB/fwD/AAAA/wD/fwAAAADj3QDt5wD//wDj3QDj3QAAAAAAAAAAAAAAAAAAAACZ/p0CAAAAEHRSTlMcYakD7QMCAQECAPz+ApTTHA89KgAAA/pJREFUeNqtWFkW4ygMFItJN0bm/rdtYfbFgD3DR15CTCGVSkIY9ONQxWcaWHwOBzz+gxoYZ1AvHk7uASKClEZKwGKx0GBo0laTm4CH5vI8T8kJpdjFGjd5lZN7gOTb6daas/CPJt3caWxL7Rag9YtZCcj8HNfvXUbN/eKLvG/nmP7CYbDGpgBEGk5Th1ngDqDqV2Pe44OFtKQl8dBXZKHCI12qLcCricAP0xZH4S/IguYJ4BE1EoWDxYQq962EPk29s/I5U6j/podos9PQEwnyGbAUDo5+BwDaxUh4cLlK0WzRDxvRiOQEN3c+mVQxoK9NbaIF4ST8lIxCM6ofp3/GEdkCKs3YoBQEEvuoKwQug4VkIraAziJbWnlUEDV8ppBspKjAgEPnU5VUlZOOQj+KRxR9I15oDz2IsqDUMBfiQDigj5zbFdWkG4o9CNFaiHjHgB6/v8YtslCOoWh8ZMoiDDm+4FZ4NlQrnF7mhRuSFW5BItcr6pZUV6GJt040pZFttXH8mCAoJwHD0Gc7HimyOeJCzwYE12RCpC/pqCu1Zx+LNQ7rYXJZchgIR4EZFevHAlsHBVUvnO5AWFVskWQD2FccyS45Es30CHCqo3A05SJaZpfn3QCQdaLIFedRNM+AjjDbPh9LQlAAX+G15aszIJIYAC98A6h/g2OgtVC8AdTd/um4D4B2ZeDskIoN4VkAvgrKrMNJiDDwGXEfMCZzAmQ9IL5zmdeAfaZgrY0FoD5sDdiFmXrxKr1g4XEV5EGY0ZU+W/AIb4I8DLOrzWzXwjbIbZjRHcvGF9FgI7wKctMbEn+xtzGAYguQt4BtmF1ZNpIl9cAcD20L2ISZYHjoLDYAVRvkQZjhbok3g4JtkNt+ONACiLuAbUzGybedevFm0USlBfztFocBheuSCNM8YR3e8qifA15BtXFsnKQzQBR2ZOH8XIGlaCjz03AULI4BWFWGuzdMT5unY2DPwrt74q5HRqXcx33Ln5O4vOvdy4VAPLDY4gugSA7GxBKZBPxkYVjt7gechqMOlsKBNYUHXl6FlMV3OZs2ibCmUPte03WdvnU39hugzzvIJcyRFye/vLfxxkBRwtzNPZgtPgAGuopjxf0Ks68BVaawBvR246CXnAOKnHesdDmL8yXgkeOZqiwRqor0eQf4JynO2RqulSRtkdT5DjCVLpfId/viboDuoF5lH6xKF/oXrzRE+D4vYbAqXR4+tarhReUzibAsXeEFAqYb77yEwZTCAVOIcxJheD+ZUF+Ga3QXgFkiP/g1JRHCOzFp63FTeNrh8EJvJmMPC/7uIE0z8guNfgz/OsN7Tm9hD/h+SF/TILTK/PqPg7P+dd//Mv4BaRX4ddqUoCoAAAAASUVORK5CYII="},
+  {"id": "um_porcento", "nome": "1% Todo Dia", "sub": "Evolução diária", "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQCAMAAAC5zwKfAAAAP1BMVEXs5gD18wDd3gDg3wC5uQCn4QD/tgB/fwBt8QC83QAK/wB/vwD/AAD/fwAAAADj3QAAAAAAAAAAAAAAAAAAAADZxhOWAAAAEHRSTlP2C2KfAxwDAgdSAQQBAgD816ot9wAAA/VJREFUeNq1WddiqzAMlTyApK35/7+91vACE8Z1/NAEgg9HW1YhnC1EdMiLPk4fhxOwaQMRb+BTQOUTP4yucucBIG+KUBZWyGsFG2HTr3cAaQNGMIHJS64tYR5BwiGcbbFaVHsI2QNMcC0vaO8w5CXA+GKCq8Dor7XyWf0QITskd4BTCCbtUoWlbWTvShEAhh//DOgKPZZLsWbEOaFmbTBJ9xlwClieNvQwOjcnhrNz9NWZ8k7cKhI2/FRcUXpweyXFCAwhi0Fiu2PACs/Q1t8PIVQ9OR0BYnzqkwH7rhARsQ+I+lahd5qECskGEXbykqKn8zQV844asNUjVP6S8S7ACcmyxW0Bo6L3P56tikRWeQYM9ia/hqMNG0A18C1+DcdsGEgCr7B3gUschclKQpPc0Ahs7+I1WzmhQaWKWrfXATHtpYA0CdCqwC7cXk6FthQ6CRANJ+T7Agsdpsj5DrMOCRIfAf6S0ByCZJriNpT5nvErKZ5khLoMP1qsLi0KNjiotdv0IK7OrtLdVJbFysalGJrCcNO/bO78FfF2XmOqSmgahhvvYhoJAm1cXoAxeGurkJpzlVyxy3BJLYj65RvfNl2jem3lsi5XGOgCYlhymZRdDECVXkIdwwvaGE2Q7MgHgFAiJ0oYL1+BYReckS59KtPZRUiV0cgHgJa6OAX0kdEKfpp8vOWTwNs+dCaSpscwhB9cAoEooCMRId4iQAy/RHDfgQRpx/CgP8TJQBGZAP2EDMgEfS+JqGv2AOe3ZBABXIhaxGAtefpLFulFFusVPqSkxsooWmeLcIdzUGqvALJdealFUpP7EJBDgy89E3zzJVhzsYPdA4aoGy+U2CIv5dutQMDd5AmgmgDFIh7UUaO3+wOGW5ttATlbpBghP184cHoUQV0A255yFsDZ/VU5US0iSJN4URfQdPpBjZT6NRIjrEe74JuSlt9TBHmxdKxVMhSGTZoWi4hXamJ99xly5qGeWjXWHsZ+glpEspbmCnoqXu5jmmqntDUFsgeIuGjW+uP0xknYx7jsAuaDjFOG1Vp/6jSN5JQe6gS+BdROQk86hnNls+YcLDYJH4sEl5hupGAB5F7iqEBXt+fdLdcwtFARrEqeDho2B3z+6qKXt28uLTGG3EeYEJ61Sw7LTmAjS7ODzxoS7i5NquHU3uRu7Hk7l+xJgJRBcETDGRIgH/ZHtMSYQi/gmKY95UM+Dww5Vnzx4DP+aDb+8Dj8eNsewN2VA7j7fACvRw5jRgTjhxg0BmrHLPifY5bxg6BiOBlVTf1RFV4fVY0fpnF5uDPuc2MHku7CQHL8yPQLQ93xY+cvDMa/MLr/wj8XqmmBdiXThaL4D1VMC3va+eUHAAAAAElFTkSuQmCC"},
+  {"id": "flow", "nome": "Cantil Flow", "sub": "Cooperação e fluidez", "src": "data:image/png;base64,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"},
+  {"id": "competitivo", "nome": "Protocolo Cantil – Competitivo", "sub": "Desempenho e competição", "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAFAAAABQBAMAAAB8P++eAAAAMFBMVEUAAADo4gDz8QDj3QDk3gC3twD8tgB/fwD/fwD/AAAA/wC/fwAAAAAAAAAAAAAAAABzOyTdAAAADHRSTlMA+ApfnwMDAgIBAQT4+UoLAAAEbklEQVR42u2Wz28TRxTHPzsbYietvd4UGgJkd2xETA5NnEArboFbD21JufSK+AfKqceWW28V6p9Q9Y7EuQJaVWq5oLSlagTCHW9aZUnBO7sRimPjnR42jp2QoEgcqkrMaX5858173/c03wevx/9kiCuAqLywb+1an+qSKnLHGXrwUmCFVAFwaLI323MMvigq8qDeVhYHVvb+QBNvOvqgNg/MVd9N8VJgut9xfupSn4EpgH0il/2Tr+Hqvi8KcXZ+++TMGQZN7siMdBUOCqAinjKn6nvzKOIWtEciAMcPWQsNe0ctAGsFQARLkHrXeQk9g86oF7eFBIICiKQD5NsO8HYHqL9ADFxyXXcsS5u84LqH5UDYVs8DCdTnFL7OojaauTsSUOkg8PIvCpj7/kLz983s5si0c3thCXp89crEdV3XdWsgt/yVUHZd13XHFgd4LP+ZB2B9c+oRGA0kHz/IWBT30z5wYSSrUDN9dglRdh2N2fS39rw3dY9HcVNRHgMoAnbgAaQlwHJrrAIwlN3CvjdUABIJx93fIhACwKob7GD7ab+smfA0CPduJNzQnChqKx6LwBwLcmbC0RlQxC38zRCoPVhLh+LR2YJc9kuPDVA102FV64zH/IS2m6IAvPXUAbfhxOudirMyqUBEvhZRmgVzFFJvErAKlOaF8gJTqSjVTYBUBv16TJLRgtCAb2meqNG/PnCfzFbdcHg6hPHchCTaTuFwtwh209exnTrn5Q1H0lCHn2uw1jv9XAsu39ZglQInAk+gPLCSyCqCfeGNH+o9eoyJXA3Oe89Oq9QkxYan9EZUHV6wNCYKH/YJF7UY4K6qQ85/NFNBbXIPXKCoB8pMWEXA0sg6VEysUxAf3cx2S/V+UVxsdQwwvvAT4MRMRGCWfakBe9X0gd2m8DW076cgkhzjeQ0i2QBqq9X8dvUcqkNcA3P8KnieVQoCwJsB5iEQ2xal0zLVH3PQbkSMydzD0fEoMyiWI+y1tAd0yiHtDzc19pc3hF5Xcsrk9adhC4pHpkJzorBVFMIqIqKh5w44/J06JYyjlXQVc3c8SzOrVOajNwPveG2vBCN0TRG7oaEG3PKCAO4H2dMi2YC20aVyKFabxiTNpq807VaLYybyp0NTzWtEZtBSSoglzCSIq/a7QoIKwDuPWIGVAGyG9QY4C8tWksPf0JhVqf5pgrnYYO1xFDunQ1N9f8lCWhpLp1SMtpspsNhYaaaAtLTdTLn27VOs9Y4tYrALjsYphxyNgHOPkw0DPItzZsLRPz85F3KkNORZmvnvUg4FMTOlHX+cF+GVVEuuQKKF0NjHPOgKCJYGcZ20xq83IUhrGCkaMPONAm8SoXYK7ycKy4Z08SQUBdj1zwFKmF3q81WQlev1WzW0mJRzq9cAofHSncDuF6RdIE1XRLj9+QrR06LLc4e3ZvKklH1FkFd6v7jcDRQ90agMiofo6WUfyCm5b5cCSDfLzC6dPLDGvwpwfXboFVqxvdqZz8b/eN2j/ufjX0BBunpDuLlYAAAAAElFTkSuQmCC"},
+  {"id": "core_training", "nome": "Core Training Cantil", "sub": "Estabilidade e controle do tronco", "src": "data:image/png;base64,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"},
+  {"id": "skill_cantil", "nome": "Skill Cantil", "sub": "Técnica e controle", "src": "data:image/png;base64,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"},
+  {"id": "time_cantil", "nome": "Time Cantil", "sub": "Comunidade, bandeira e união", "src": "data:image/png;base64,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"}
+];
+const iconeProtocolo = (id) => ICONES_PROTOCOLO.find((i) => i.id === id) || null;
+function IconeProtocolo({ id, size = 44 }) {
+  const ic = iconeProtocolo(id);
+  if (!ic) return null;
+  return <img src={ic.src} alt={ic.nome} title={ic.nome} style={{ width: size, height: size, objectFit: "contain", flexShrink: 0 }} />;
+}
+
+// Semana do ano (padrão ISO: começa na segunda). Renova sozinho a cada ano.
+function semanaDoAno(entrada) {
+  const data = entrada ? new Date(entrada) : new Date();
+  const d = new Date(Date.UTC(data.getFullYear(), data.getMonth(), data.getDate()));
+  const dia = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - dia);
+  const ano = d.getUTCFullYear();
+  const inicio = new Date(Date.UTC(ano, 0, 1));
+  const semana = Math.ceil(((d - inicio) / 86400000 + 1) / 7);
+  const ult = new Date(Date.UTC(ano, 11, 28));
+  const diaUlt = ult.getUTCDay() || 7;
+  ult.setUTCDate(ult.getUTCDate() + 4 - diaUlt);
+  const total = Math.ceil(((ult - inicio) / 86400000 + 1) / 7);
+  return { semana, total, ano };
+}
+
+/* ---------------------------- datas da programação ---------------------------- */
+const MESES_ABREV = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
+const MESES_NOME = ["Janeiro", "Fevereiro", "Março", "Abril", "Maio", "Junho", "Julho", "Agosto", "Setembro", "Outubro", "Novembro", "Dezembro"];
+const pad2 = (n) => String(n).padStart(2, "0");
+const dataISOLocal = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+const formatarDiaMes = (d) => `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}`;
+// "2026-09-28" (ou data ISO completa) -> Date no fuso local, sem "pular" de dia
+function parseDataLocal(valor) {
+  if (!valor) return null;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(valor));
+  if (m) return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const d = new Date(valor);
+  return isNaN(d) ? null : d;
+}
+// Segunda-feira da semana da data informada (ou de hoje)
+function segundaDe(entrada) {
+  const d = entrada ? (parseDataLocal(entrada) || new Date()) : new Date();
+  const copia = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const dia = copia.getDay() || 7;
+  copia.setDate(copia.getDate() - (dia - 1));
+  return dataISOLocal(copia);
+}
+// Data de referência da programação: a "semana de" escolhida (ou, nas antigas, a data de criação)
+const dataRefProgramacao = (p) => parseDataLocal(p.semanaInicio) || parseDataLocal(p.criadoEm);
+const botaoValidar = (ativo, cor) => ({
+  width: 32, height: 32, flexShrink: 0, borderRadius: 8, cursor: "pointer",
+  display: "flex", alignItems: "center", justifyContent: "center",
+  background: ativo ? cor : "transparent", color: ativo ? "#0A0A0A" : "#8E8F96",
+  border: `1.5px solid ${ativo ? cor : "#3A3B40"}`,
+});
+
+const exercicioFromDb = (r) => ({
+  id: r.id, nome: r.nome || "", grupoGrande: r.grupo_grande || "",
+  grupoMenor: r.grupo_menor || "", equipamento: r.equipamento || "", descricao: r.descricao || "",
+  link: r.link || "", nivel: r.nivel || "", apelidos: r.apelidos || "",
+});
+const exercicioToDb = (e) => ({
+  nome: e.nome, grupo_grande: e.grupoGrande, grupo_menor: e.grupoMenor,
+  equipamento: e.equipamento, descricao: e.descricao, link: e.link || "", nivel: e.nivel || "",
+  apelidos: e.apelidos || "",
+});
+
+const workoutFromDb = (r) => ({
+  id: r.id, codigo: r.codigo || "", nome: r.nome || "", data: r.data, categoria: r.categoria || "",
+  tags: r.tags || "", warmupGeral: r.warmup_geral || "", warmupEspecifico: r.warmup_especifico || "",
+  skill: r.skill || "", blocos: r.blocos && r.blocos.length ? r.blocos : [blocoVazio()],
+  protocoloId: r.protocolo_id || "",
+  favorito: !!r.favorito,
+  resultados: Array.isArray(r.resultados) ? r.resultados : [],
+  criadoEm: r.criado_em, atualizadoEm: r.atualizado_em,
+});
+const workoutToDb = (w) => ({
+  codigo: w.codigo, nome: w.nome, data: w.data, categoria: w.categoria || "", tags: w.tags || "",
+  warmup_geral: w.warmupGeral, warmup_especifico: w.warmupEspecifico, skill: w.skill, blocos: w.blocos,
+  protocolo_id: w.protocoloId || "",
+});
+
+const protocoloFromDb = (r) => ({
+  id: r.id, titulo: r.titulo || "", resumo: r.resumo || "", descricao: r.descricao || "",
+  duracao: r.duracao || "", objetivo: r.objetivo || "", tags: r.tags || "", icone: r.icone || "",
+  criadoEm: r.criado_em, atualizadoEm: r.atualizado_em,
+});
+const protocoloToDb = (p) => ({
+  titulo: p.titulo, resumo: p.resumo, descricao: p.descricao,
+  duracao: p.duracao, objetivo: p.objetivo, tags: p.tags || "", icone: p.icone || "",
+});
+
+/* ---------------------------- acesso a dados (Supabase) ---------------------------- */
+
+async function fetchExercicios() {
+  const { data, error } = await supabase.from("exercicios").select("*").order("grupo_grande");
+  if (error) { console.error(error); return []; }
+  return data.map(exercicioFromDb);
+}
+// Devolve "completo", "parcial" (alguma coluna nova ainda não existe no banco) ou "erro"
+async function salvarExercicioDb(exercicio, editandoId) {
+  const payload = exercicioToDb(exercicio);
+  const { apelidos, ...semApelidos } = payload;
+  const { nivel, ...semNivelEApelidos } = semApelidos;
+  const executar = (dados) => (editandoId
+    ? supabase.from("exercicios").update(dados).eq("id", editandoId)
+    : supabase.from("exercicios").insert(dados));
+  const tentativas = [payload, semApelidos, semNivelEApelidos];
+  for (let i = 0; i < tentativas.length; i++) {
+    const { error } = await executar(tentativas[i]);
+    if (!error) return i === 0 ? "completo" : "parcial";
+    console.error(error);
+  }
+  return "erro";
+}
+// Sugestões de exercícios para cadastrar (enviadas pelos treinos) e sugestões ignoradas: ver biblioteca_apelidos_sugestoes.sql
+async function fetchSugestoesExercicios() {
+  const { data, error } = await supabase.from("sugestoes_exercicios").select("*");
+  if (error) { console.error(error); return null; }
+  return data || [];
+}
+async function salvarSugestoesExercicios(itens) {
+  const linhas = itens
+    .map((i) => ({
+      chave: limparNome(i.nome), nome: String(i.nome).trim(), status: i.status || "pendente", origem: i.origem || "treino",
+      excluida_em: (i.status || "pendente") === "ignorada" ? new Date().toISOString() : null, // some da lista de excluídas após 15 dias
+    }))
+    .filter((l) => l.chave);
+  if (linhas.length === 0) return true;
+  let { error } = await supabase.from("sugestoes_exercicios").upsert(linhas, { onConflict: "chave" });
+  if (error && ehErroColuna(error)) ({ error } = await supabase.from("sugestoes_exercicios").upsert(linhas.map(({ excluida_em, ...r }) => r), { onConflict: "chave" }));
+  if (error) console.error(error);
+  return !error;
+}
+async function removerSugestaoExercicio(chave) {
+  const { error } = await supabase.from("sugestoes_exercicios").delete().eq("chave", chave);
+  if (error) console.error(error);
+  return !error;
+}
+// Troca o nome de um exercício em todas as programações (todas as pastas) e nos registros "treino executado"
+async function renomearExercicioNasProgramacoes(antigo, novo) {
+  const chave = limparNome(antigo);
+  const lista = await fetchProgramacoes();
+  let alteradas = 0;
+  for (const pr of lista) {
+    let alterou = false;
+    const dias = pr.dias.map((d) => {
+      const ex = exerciciosDoDia(d);
+      const tr = treinosDoDia(d);
+      const temEx = ex.some((e) => limparNome(e.nome) === chave);
+      const temTr = tr.some((t) => (t.adicionados || []).some((n) => limparNome(n) === chave));
+      if (!temEx && !temTr) return d;
+      alterou = true;
+      const vistos = new Set();
+      const exercicios = ex
+        .map((e) => (limparNome(e.nome) === chave ? { ...e, nome: novo } : e))
+        .filter((e) => { const k = limparNome(e.nome); if (vistos.has(k)) return false; vistos.add(k); return true; }); // sem repetir no mesmo dia
+      const treinos = tr.map((t) => (t.adicionados
+        ? { ...t, adicionados: t.adicionados.map((n) => (limparNome(n) === chave ? novo : n)) }
+        : t));
+      return { ...d, exercicios, treinos };
+    });
+    if (alterou && (await atualizarProgramacaoDb(pr.id, { ...pr, dias }))) alteradas++;
+  }
+  return alteradas;
+}
+async function excluirExercicioDb(id) {
+  const { error } = await supabase.from("exercicios").delete().eq("id", id);
+  if (error) console.error(error);
+}
+
+async function fetchLegendas() {
+  const { data, error } = await supabase.from("legendas").select("*");
+  if (error) { console.error(error); return {}; }
+  const obj = {};
+  data.forEach((r) => { obj[r.nivel] = r.texto || ""; });
+  return obj;
+}
+async function salvarLegendaDb(nivel, texto) {
+  const { error } = await supabase.from("legendas").upsert({ nivel, texto });
+  if (error) console.error(error);
+}
+
+async function gerarCodigoTreino(dataISO) {
+  const [ano, mes, dia] = (dataISO || "").split("-");
+  if (!ano || !mes || !dia) return "";
+  const base = `${dia}${mes}${ano.slice(2)}`;
+  const { data, error } = await supabase.from("workouts").select("codigo").ilike("codigo", `${base}%`);
+  if (error) { console.error(error); return base; }
+  const codigos = new Set((data || []).map((r) => r.codigo));
+  if (!codigos.has(base)) return base;
+  let n = 2;
+  while (codigos.has(`${base}${n}`)) n++;
+  return `${base}${n}`;
+}
+
+async function fetchWorkoutsPage(offset) {
+  const { data, error, count } = await supabase
+    .from("workouts")
+    .select("*", { count: "exact" })
+    .order("data", { ascending: false })
+    .order("criado_em", { ascending: false })
+    .range(offset, offset + PAGE_SIZE - 1);
+  if (error) { console.error(error); return { rows: [], total: 0 }; }
+  return { rows: data.map(workoutFromDb), total: count || 0 };
+}
+async function fetchWorkoutsRecentes(limite = 6) {
+  const { data, error, count } = await supabase
+    .from("workouts")
+    .select("*", { count: "exact" })
+    .order("atualizado_em", { ascending: false })
+    .limit(limite);
+  if (error) { console.error(error); return { rows: [], total: 0 }; }
+  return { rows: data.map(workoutFromDb), total: count || 0 };
+}
+async function searchWorkoutsDb(termo) {
+  const like = `%${termo}%`;
+  const { data, error } = await supabase
+    .from("workouts")
+    .select("*")
+    .or(`nome.ilike.${like},codigo.ilike.${like},tags.ilike.${like},categoria.ilike.${like}`)
+    .order("data", { ascending: false })
+    .limit(100);
+  if (error) { console.error(error); return []; }
+  return data.map(workoutFromDb);
+}
+// Resultados (turma/pessoa) ficam numa coluna própria: ver workouts_resultados.sql
+async function salvarResultadosDb(id, lista) {
+  const { error } = await supabase.from("workouts").update({ resultados: lista }).eq("id", id);
+  if (error) console.error(error);
+  return !error;
+}
+// Favoritar não passa pelo formulário do treino (coluna "favorito": ver workouts_favorito.sql)
+async function definirFavoritoDb(id, valor) {
+  const { error } = await supabase.from("workouts").update({ favorito: valor }).eq("id", id);
+  if (error) console.error(error);
+  return !error;
+}
+// Renomeia (ou, com novo = "", remove) uma categoria "grupo grande" em todos os exercícios dela
+async function renomearCategoriaDb(antigo, novo) {
+  const { error } = await supabase.from("exercicios").update({ grupo_grande: novo }).eq("grupo_grande", antigo);
+  if (error) console.error(error);
+  return !error;
+}
+// Todos os treinos (em lotes), usados pelos filtros
+async function fetchTodosWorkouts() {
+  const todos = [];
+  const TAM = 500;
+  for (let off = 0; ; off += TAM) {
+    const { data, error } = await supabase
+      .from("workouts")
+      .select("*")
+      .order("data", { ascending: false })
+      .order("criado_em", { ascending: false })
+      .range(off, off + TAM - 1);
+    if (error) { console.error(error); break; }
+    todos.push(...data);
+    if (data.length < TAM) break;
+  }
+  return todos.map(workoutFromDb);
+}
+// Todos os treinos que têm resultado registrado em algum bloco (filtra no aparelho)
+async function fetchWorkoutsComResultado() {
+  return (await fetchTodosWorkouts()).filter(temResultadoTreino);
+}
+async function fetchWorkoutById(id) {
+  const { data, error } = await supabase.from("workouts").select("*").eq("id", id).maybeSingle();
+  if (error || !data) { if (error) console.error(error); return null; }
+  return workoutFromDb(data);
+}
+async function inserirWorkoutDb(w) {
+  const agora = new Date().toISOString();
+  const codigo = await gerarCodigoTreino(w.data);
+  const payload = { ...workoutToDb(w), codigo, criado_em: agora, atualizado_em: agora };
+  let { data, error } = await supabase.from("workouts").insert(payload).select().single();
+  if (error) { // coluna "protocolo_id" pode ainda não existir: tenta salvar sem ela
+    const { protocolo_id, ...semProtocolo } = payload;
+    ({ data, error } = await supabase.from("workouts").insert(semProtocolo).select().single());
+  }
+  if (error) { console.error(error); return null; }
+  return workoutFromDb(data);
+}
+async function atualizarWorkoutDb(id, w) {
+  const agora = new Date().toISOString();
+  const payload = { ...workoutToDb(w), atualizado_em: agora };
+  let { data, error } = await supabase.from("workouts").update(payload).eq("id", id).select().single();
+  if (error) { // coluna "protocolo_id" pode ainda não existir: tenta salvar sem ela
+    const { protocolo_id, ...semProtocolo } = payload;
+    ({ data, error } = await supabase.from("workouts").update(semProtocolo).eq("id", id).select().single());
+  }
+  if (error) { console.error(error); return null; }
+  return workoutFromDb(data);
+}
+async function excluirWorkoutDb(id) {
+  const { error } = await supabase.from("workouts").delete().eq("id", id);
+  if (error) console.error(error);
+}
+
+async function fetchProtocolos() {
+  const { data, error } = await supabase.from("protocolos").select("*").order("criado_em", { ascending: false });
+  if (error) { console.error(error); return []; }
+  return data.map(protocoloFromDb);
+}
+async function inserirProtocoloDb(p) {
+  const agora = new Date().toISOString();
+  const payload = { ...protocoloToDb(p), criado_em: agora, atualizado_em: agora };
+  let { data, error } = await supabase.from("protocolos").insert(payload).select().single();
+  if (error) { // coluna "icone" pode ainda não existir no banco: tenta salvar sem ela
+    const { icone, ...semIcone } = payload;
+    ({ data, error } = await supabase.from("protocolos").insert(semIcone).select().single());
+  }
+  if (error) { console.error(error); return null; }
+  return protocoloFromDb(data);
+}
+async function atualizarProtocoloDb(id, p) {
+  const payload = { ...protocoloToDb(p), atualizado_em: new Date().toISOString() };
+  let { data, error } = await supabase.from("protocolos").update(payload).eq("id", id).select().single();
+  if (error) { // coluna "icone" pode ainda não existir no banco: tenta salvar sem ela
+    const { icone, ...semIcone } = payload;
+    ({ data, error } = await supabase.from("protocolos").update(semIcone).eq("id", id).select().single());
+  }
+  if (error) { console.error(error); return null; }
+  return protocoloFromDb(data);
+}
+async function excluirProtocoloDb(id) {
+  const { error } = await supabase.from("protocolos").delete().eq("id", id);
+  if (error) console.error(error);
+}
+async function fetchProtocoloById(id) {
+  const { data, error } = await supabase.from("protocolos").select("*").eq("id", id).maybeSingle();
+  if (error || !data) { if (error) console.error(error); return null; }
+  return protocoloFromDb(data);
+}
+
+// Pasta padrão: tudo o que já existia fica aqui. Outras pastas = programações de outra pessoa ou lugar.
+const PASTA_CT = "TREINO CT CANTIL";
+const pastaDe = (p) => (p.pasta || "").trim() || PASTA_CT;
+const mesmaPasta = (a, b) => normalizarTexto(a) === normalizarTexto(b);
+const DIAS_SEMANA = ["SEG", "TER", "QUA", "QUI", "SEX", "SÁB", "DOM"];
+const NOMES_DIA = { SEG: "Segunda", TER: "Terça", QUA: "Quarta", QUI: "Quinta", SEX: "Sexta", "SÁB": "Sábado", DOM: "Domingo" };
+// Objetivos / aptidões que aparecem ao lado de cada exercício (dá para digitar outro em "Outro…")
+const APTIDOES = [
+  "Aquecimento", "Cardiorrespiratória", "Resistência muscular localizada", "Resistência", "Força", "Potência",
+  "Velocidade", "Agilidade", "Coordenação", "Equilíbrio", "Flexibilidade", "Precisão", "Skill", "Core",
+];
+// Na tela de edição, só os 3 últimos exercícios de cada dia ficam à vista; os anteriores ficam numa aba que se abre ao tocar
+const LIMITE_VISIVEL = 3;
+// Tira do começo da linha o que é quantidade ("40x ", "200 M ", "2-3 20 x ", "G1- ") e deixa só o nome do exercício
+const PREFIXO_QTD = /^\s*(?:[A-Za-z]\d+\s*[-–.)]\s*)?(?:\d[\d.,\-–/']*\s*(?:[xX×]\s*)?(?:(?:km|min|seg|reps?|cal|m|s)\b\s*)?)*/i;
+const limparNome = (t) => normalizarTexto(t).replace(/[^a-z0-9]+/g, " ").trim();
+
+// Programação da semana atual dentro de uma pasta (ou null)
+function acharProgramacaoDaSemana(programacoes, pasta, dataISO) {
+  const segunda = segundaDe(dataISO); // sem data = semana de hoje
+  return programacoes.find((pr) => {
+    const ref = dataRefProgramacao(pr);
+    return mesmaPasta(pastaDe(pr), pasta) && ref && segundaDe(dataISOLocal(ref)) === segunda;
+  }) || null;
+}
+
+// Último objetivo usado em cada exercício nas programações (para pré-preencher)
+function construirMapaObjetivos(programacoes) {
+  const mapa = {};
+  [...programacoes]
+    .sort((x, y) => (dataRefProgramacao(x) || 0) - (dataRefProgramacao(y) || 0))
+    .forEach((pr) => pr.dias.forEach((d) => exerciciosDoDia(d).forEach((e) => {
+      if (e.objetivo) mapa[limparNome(e.nome)] = e.objetivo;
+    })));
+  return mapa;
+}
+
+/* ---------- nomes parecidos (apelidos) e reconhecimento de exercícios ---------- */
+const apelidosDe = (ex) => String(ex.apelidos || "").split(/[,;\n]/).map((a) => a.trim()).filter(Boolean);
+const variantesDe = (ex) => [ex.nome, ...apelidosDe(ex)];
+
+function levenshtein(a, b) {
+  const m = a.length, n = b.length;
+  if (!m) return n;
+  if (!n) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[n];
+}
+const simToken = (a, b) => 1 - levenshtein(a, b) / Math.max(a.length, b.length);
+// 0 a 1: quanto dois nomes de exercício parecem ser a mesma coisa (palavra a palavra, tolera erros de escrita)
+function similaridadeNomes(a, b) {
+  const ta = limparNome(a).split(" ").filter(Boolean);
+  const tb = limparNome(b).split(" ").filter(Boolean);
+  if (!ta.length || !tb.length) return 0;
+  const dir = (x, y) => x.reduce((soma, t) => soma + Math.max(...y.map((u) => simToken(t, u))), 0) / x.length;
+  return Math.min(dir(ta, tb), dir(tb, ta));
+}
+function similaresNaBiblioteca(nome, biblioteca, limite = 2) {
+  return biblioteca
+    .map((ex) => ({ ex, s: Math.max(...variantesDe(ex).map((v) => similaridadeNomes(nome, v))) }))
+    .filter((x) => x.s >= 0.7 && limparNome(x.ex.nome) !== limparNome(nome))
+    .sort((x, y) => y.s - x.s)
+    .slice(0, limite)
+    .map((x) => x.ex);
+}
+// Lista de todos os nomes (e apelidos) da biblioteca, do maior para o menor, apontando para o nome principal
+function indiceBiblioteca(biblioteca) {
+  const lista = [];
+  biblioteca.forEach((b) => variantesDe(b).forEach((v) => {
+    const n = limparNome(v);
+    if (n) lista.push({ nome: b.nome, n });
+  }));
+  return lista.sort((a, b) => b.n.length - a.n.length);
+}
+// aceita singular/plural ("squat" e "squats") quando o nome tem 4+ letras
+const achaNoIndice = (indice, resto) =>
+  indice.find((x) => [x.n, ...(x.n.length >= 4 ? [`${x.n}s`, x.n.replace(/s$/, "")] : [])].some((v) => resto.includes(` ${v} `)));
+
+// Reconhece, no texto do treino, os exercícios que existem na biblioteca
+function extrairExerciciosDoTreino(w, biblioteca, mapaObjetivos) {
+  const fontes = [
+    { texto: w.warmupGeral, padrao: "Aquecimento" },
+    { texto: w.warmupEspecifico, padrao: "Aquecimento" },
+    { texto: w.skill, padrao: "Skill" },
+    ...(w.blocos || []).map((b) => ({ texto: b.conteudo, padrao: "" })),
+  ];
+  const indice = indiceBiblioteca(biblioteca);
+  const vistos = new Set();
+  const saida = [];
+  fontes.forEach(({ texto, padrao }) => String(texto || "").split("\n").forEach((linha) => {
+    const pre = (PREFIXO_QTD.exec(linha) || [""])[0];
+    const resto = ` ${limparNome(linha.slice(pre.length))} `;
+    if (resto.trim() === "") return;
+    const achado = achaNoIndice(indice, resto);
+    const canon = achado ? limparNome(achado.nome) : "";
+    if (!achado || vistos.has(canon)) return;
+    vistos.add(canon);
+    saida.push({ nome: achado.nome, objetivo: padrao || mapaObjetivos[canon] || "" });
+  }));
+  return saida;
+}
+
+// Linhas do treino (que começam com quantidade) cujo exercício NÃO está na biblioteca: candidatos a cadastrar
+const PALAVRAS_NAO_EXERCICIO = ["round", "rounds", "time cap", "timecap", "emom", "amrap", "rest", "descanso", "intensidade", "objetivo", "objetivos", "carga", "pausa", "min", "seg", "serie", "series"];
+function limparCandidato(txt) {
+  return String(txt || "").replace(/\([^)]*\)/g, " ").replace(/[.,;:!]+$/g, "").replace(/\s+/g, " ").trim();
+}
+function candidatosForaDaBiblioteca(textos, biblioteca, excluirChaves = new Set()) {
+  const indice = indiceBiblioteca(biblioteca);
+  const vistos = new Set();
+  const saida = [];
+  textos.forEach((texto) => String(texto || "").split("\n").forEach((linha) => {
+    const pre = (PREFIXO_QTD.exec(linha) || [""])[0];
+    if (!pre.trim()) return; // só linhas que começam com quantidade ("40x", "200 M", "G1-")
+    const nome = limparCandidato(linha.slice(pre.length));
+    const chave = limparNome(nome);
+    if (nome.length < 3 || nome.length > 45 || /\d/.test(nome) || !chave) return;
+    if (chave.split(" ").length > 6) return;
+    if (PALAVRAS_NAO_EXERCICIO.some((pl) => ` ${chave} `.includes(` ${pl} `))) return;
+    if (achaNoIndice(indice, ` ${chave} `)) return; // já está na biblioteca (ou é um nome parecido cadastrado)
+    if (excluirChaves.has(chave) || vistos.has(chave)) return;
+    vistos.add(chave);
+    saida.push(nome);
+  }));
+  return saida;
+}
+
+function diasVazios() {
+  return DIAS_SEMANA.map((dia) => ({ dia, exercicios: [] }));
+}
+const exerciciosDoDia = (d) => (Array.isArray(d.exercicios) ? d.exercicios : []);
+const treinosDoDia = (d) => (Array.isArray(d.treinos) ? d.treinos : []);
+// Previsão de aptidão do dia: só para organizar a semana. Fica separada dos exercícios, então NÃO entra nos gráficos.
+const previsaoDoDia = (d) => (Array.isArray(d && d.previsao) ? d.previsao.filter(Boolean) : []);
+const diaTemConteudo = (d) => exerciciosDoDia(d).length > 0 || treinosDoDia(d).length > 0;
+// Junta textos iguais ignorando maiúsculas e acentos (para contar nos gráficos)
+const normalizarTexto = (t) => String(t || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+// Antes, se a lista de dias salva não tivesse exatamente 7 itens, TODOS os exercícios eram descartados em silêncio
+// (e sumiam das contagens). Agora cada dia é encaixado pelo nome (SEG, TER...) ou pela posição.
+function normalizarDiasSalvos(dias) {
+  if (!Array.isArray(dias) || dias.length === 0) return diasVazios();
+  if (dias.length === DIAS_SEMANA.length) return dias;
+  const saida = diasVazios();
+  dias.forEach((d, i) => {
+    let idx = DIAS_SEMANA.indexOf(normalizarTexto(d && d.dia).toUpperCase());
+    if (idx < 0) idx = DIAS_SEMANA.findIndex((x) => normalizarTexto(x) === normalizarTexto(d && d.dia));
+    if (idx < 0) idx = i;
+    if (idx >= 0 && idx < saida.length && d) {
+      saida[idx] = { ...saida[idx], ...d, dia: DIAS_SEMANA[idx], exercicios: [...exerciciosDoDia(saida[idx]), ...exerciciosDoDia(d)] };
+    }
+  });
+  return saida;
+}
+const programacaoFromDb = (r) => ({
+  id: r.id, nome: r.nome || "", destaque: !!r.destaque, descricao: r.descricao || "",
+  semanaInicio: r.semana_inicio || "",
+  pasta: r.pasta || "",
+  encerrada: !!r.encerrada, // semana encerrada à mão: vai para "Semanas anteriores" (coluna criada em ajustes_semana_e_sugestoes.sql)
+  dias: normalizarDiasSalvos(r.dias),
+  criadoEm: r.criado_em, atualizadoEm: r.atualizado_em,
+});
+const programacaoToDb = (p) => ({ nome: p.nome || "", destaque: !!p.destaque, descricao: p.descricao || "",
+  semana_inicio: p.semanaInicio || null,
+  pasta: (p.pasta || "").trim(),
+  dias: p.dias.map((d) => ({
+    dia: d.dia,
+    exercicios: exerciciosDoDia(d).map((e) => ({ nome: e.nome, objetivo: e.objetivo || "" })),
+    treinos: treinosDoDia(d), // treinos marcados como "executado hoje" naquele dia
+    previsao: previsaoDoDia(d), // previsão de aptidão (planejamento; fora dos gráficos)
+  })),
+});
+
+async function fetchProgramacoes() {
+  const { data, error } = await supabase.from("programacoes_semanais").select("*").order("criado_em", { ascending: false });
+  if (error) { console.error(error); return []; }
+  return data.map(programacaoFromDb);
+}
+/* ---------------------------- pasta fixa: ESTUDOS & CIÊNCIA ---------------------------- */
+const NOME_PASTA_ESTUDOS = "ESTUDOS & CIÊNCIA DO TREINAMENTO";
+const DESCRICAO_PASTA_ESTUDOS =
+  "Base científica, estudos, exercícios, métodos, protocolos e desenvolvimento do treinamento híbrido, dicas e informativos";
+const FONTES_ESTUDO = ["PubMed", "Instagram", "Google", "IA", "Outro"];
+const estudoVazio = () => ({ titulo: "", fonte: "PubMed", link: "", resumo: "", descricao: "" });
+const estudoFromDb = (r) => ({
+  id: r.id, titulo: r.titulo || "", fonte: r.fonte || "Outro", link: r.link || "",
+  resumo: r.resumo || "", descricao: r.descricao || "", criadoEm: r.criado_em, atualizadoEm: r.atualizado_em,
+});
+async function listarEstudosDb(senha) {
+  const { data, error } = await supabase.rpc("estudos_listar", { p_senha: senha });
+  if (error) { console.error(error); return null; }
+  return (data || []).map(estudoFromDb);
+}
+async function salvarEstudoDb(senha, e) {
+  const { data, error } = await supabase.rpc("estudos_salvar", {
+    p_senha: senha, p_id: e.id || null, p_titulo: e.titulo, p_fonte: e.fonte,
+    p_link: e.link || "", p_resumo: e.resumo || "", p_descricao: e.descricao || "",
+  });
+  if (error) { console.error(error); return null; }
+  return estudoFromDb(data);
+}
+async function excluirEstudoDb(senha, id) {
+  const { error } = await supabase.rpc("estudos_excluir", { p_senha: senha, p_id: id });
+  if (error) console.error(error);
+  return !error;
+}
+// Trecho automático do início do texto (usado quando o estudo não tem resumo escrito)
+function trechoDe(texto, max = 320) {
+  const t = (texto || "").replace(/\s+/g, " ").trim();
+  if (t.length <= max) return t;
+  const corte = t.slice(0, max);
+  const fimFrase = Math.max(corte.lastIndexOf(". "), corte.lastIndexOf("; "));
+  if (fimFrase > 120) return corte.slice(0, fimFrase + 1);
+  return `${corte.slice(0, corte.lastIndexOf(" "))}…`;
+}
+
+// Se colunas novas (pasta, semana_inicio, descricao) ainda não existem no banco, tenta salvar sem elas
+async function gravarProgramacao(executar, payload) {
+  const { pasta, ...semPasta } = payload;
+  const { semana_inicio, ...semPastaSemData } = semPasta;
+  const { descricao, ...minimo } = semPastaSemData;
+  let data = null;
+  let error = null;
+  for (const tentativa of [payload, semPasta, semPastaSemData, minimo]) {
+    ({ data, error } = await executar(tentativa));
+    if (!error) break;
+  }
+  if (error) { console.error(error); return null; }
+  return programacaoFromDb(data);
+}
+async function inserirProgramacaoDb(p) {
+  const agora = new Date().toISOString();
+  const payload = { ...programacaoToDb(p), criado_em: agora, atualizado_em: agora };
+  return gravarProgramacao((d) => supabase.from("programacoes_semanais").insert(d).select().single(), payload);
+}
+// Encerrar / reabrir a semana (só mexe na coluna "encerrada", separada do resto para não quebrar o salvar normal)
+async function definirEncerradaDb(id, valor) {
+  const { error } = await supabase.from("programacoes_semanais").update({ encerrada: valor }).eq("id", id);
+  if (error) { console.error(error); return false; }
+  return true;
+}
+async function atualizarProgramacaoDb(id, p) {
+  const payload = { ...programacaoToDb(p), atualizado_em: new Date().toISOString() };
+  return gravarProgramacao((d) => supabase.from("programacoes_semanais").update(d).eq("id", id).select().single(), payload);
+}
+// Ajustes de nomes nos gráficos (ocultar ou renomear/unir). Tabela grafico_ajustes (grafico_ajustes.sql)
+async function fetchGraficoAjustes() {
+  const { data, error } = await supabase.from("grafico_ajustes").select("*");
+  if (error) { console.error(error); return {}; }
+  const m = {};
+  (data || []).forEach((r) => { m[r.chave] = { chave: r.chave, tipo: r.tipo, original: r.original, acao: r.acao, destino: r.destino || "" }; });
+  return m;
+}
+async function salvarGraficoAjusteDb(tipo, original, acao, destino) {
+  const chave = `${tipo}|${normalizarTexto(original)}`;
+  const { error } = await supabase.from("grafico_ajustes").upsert({ chave, tipo, original, acao, destino: destino || "", atualizado_em: new Date().toISOString() });
+  if (error) { console.error(error); return null; }
+  return { chave, tipo, original, acao, destino: destino || "" };
+}
+async function removerGraficoAjusteDb(chave) {
+  const { error } = await supabase.from("grafico_ajustes").delete().eq("chave", chave);
+  if (error) { console.error(error); return false; }
+  return true;
+}
+// Aplica as regras: devolve o nome final, ou null se o item foi tirado do gráfico
+function aplicarAjusteGrafico(ajustes, tipo, rotulo) {
+  let r = rotulo;
+  for (let i = 0; i < 3; i++) {
+    const aj = ajustes[`${tipo}|${normalizarTexto(r)}`];
+    if (!aj) break;
+    if (aj.acao === "ocultar") return null;
+    if (aj.acao === "renomear" && aj.destino && normalizarTexto(aj.destino) !== normalizarTexto(r)) r = aj.destino;
+    else break;
+  }
+  return r;
+}
+
+// Acesso de cada pasta: "aberta" (qualquer um entra) ou "senha". Tabela pasta_config (pastas_config.sql)
+async function fetchPastasConfig() {
+  const { data, error } = await supabase.from("pasta_config").select("*");
+  if (error) { console.error(error); return {}; }
+  const m = {};
+  (data || []).forEach((r) => { m[r.chave] = r.acesso; });
+  return m;
+}
+async function salvarPastaConfigDb(nome, acesso) {
+  const { error } = await supabase.from("pasta_config").upsert({ chave: normalizarTexto(nome), nome, acesso, atualizado_em: new Date().toISOString() });
+  if (error) { console.error(error); return false; }
+  return true;
+}
+async function excluirPastaDb(nome, ids) {
+  for (const id of ids) await excluirProgramacaoDb(id);
+  const { error } = await supabase.from("pasta_config").delete().eq("chave", normalizarTexto(nome));
+  if (error) console.error(error);
+}
+async function excluirProgramacaoDb(id) {
+  const { error } = await supabase.from("programacoes_semanais").delete().eq("id", id);
+  if (error) console.error(error);
+}
+
+async function fetchConfig() {
+  const { data, error } = await supabase.from("config").select("*").eq("id", 1).maybeSingle();
+  if (error || !data) { if (error) console.error(error); return SENHA_PADRAO; }
+  return data.senha || SENHA_PADRAO;
+}
+async function salvarConfigDb(senha) {
+  const { error } = await supabase.from("config").upsert({ id: 1, senha });
+  if (error) console.error(error);
+}
+
+async function fetchBanner() {
+  const { data, error } = await supabase.from("banner").select("*").eq("id", 1).maybeSingle();
+  if (error || !data || !data.tipo) { if (error) console.error(error); return null; }
+  return {
+    tipo: data.tipo, workoutId: data.workout_id || "", observacao: data.observacao || "",
+    titulo: data.titulo || "", descricao: data.descricao || "", atualizadoEm: data.atualizado_em,
+  };
+}
+async function salvarBannerDb(banner) {
+  const payload = {
+    id: 1, tipo: banner.tipo, workout_id: banner.workoutId || null,
+    observacao: banner.observacao || "", titulo: banner.titulo || "", descricao: banner.descricao || "",
+    atualizado_em: new Date().toISOString(),
+  };
+  const { error } = await supabase.from("banner").upsert(payload);
+  if (error) console.error(error);
+}
+async function removerBannerDb() {
+  const { error } = await supabase.from("banner").upsert({
+    id: 1, tipo: null, workout_id: null, titulo: null, descricao: null, observacao: null,
+    atualizado_em: new Date().toISOString(),
+  });
+  if (error) console.error(error);
+}
+
+const apresentacaoFromDb = (r) => ({
+  id: r.id, tag: r.tag || "", titulo: r.titulo || "", descricao: r.descricao || "",
+  imagemUrl: r.imagem_url || "", ordem: r.ordem, criadoEm: r.criado_em, atualizadoEm: r.atualizado_em,
+  data: (r.data || "").slice(0, 10), resumo: r.resumo || "", oculta: !!r.oculta,
+});
+const ehErroColuna = (e) => !!e && (e.code === "42703" || e.code === "PGRST204" || /column/i.test(e.message || ""));
+async function fetchApresentacoes() {
+  const { data, error } = await supabase
+    .from("apresentacoes").select("*")
+    .order("ordem", { ascending: true, nullsFirst: false })
+    .order("criado_em", { ascending: true });
+  if (error) { console.error(error); return []; }
+  let rows = data.map(apresentacaoFromDb);
+  const semOrdem = rows.some((r) => r.ordem === null || r.ordem === undefined);
+  if (semOrdem) {
+    rows = rows.map((r, i) => ({ ...r, ordem: i }));
+    await Promise.all(rows.map((r) => atualizarOrdemApresentacaoDb(r.id, r.ordem)));
+  }
+  return rows;
+}
+async function fetchApresentacaoById(id) {
+  const { data, error } = await supabase.from("apresentacoes").select("*").eq("id", id).maybeSingle();
+  if (error || !data) { if (error) console.error(error); return null; }
+  return apresentacaoFromDb(data);
+}
+async function inserirApresentacaoDb(ap, ordem) {
+  const agora = new Date().toISOString();
+  const base = {
+    tag: ap.tag || "", titulo: ap.titulo || "", descricao: ap.descricao || "",
+    imagem_url: ap.imagemUrl || "", ordem, criado_em: agora, atualizado_em: agora,
+  };
+  const extra = { data: ap.data || null, resumo: ap.resumo || "", oculta: !!ap.oculta };
+  let { data, error } = await supabase.from("apresentacoes").insert({ ...base, ...extra }).select().single();
+  if (error && ehErroColuna(error)) ({ data, error } = await supabase.from("apresentacoes").insert(base).select().single()); // banco sem o noticias_ct.sql
+  if (error) { console.error(error); return null; }
+  return apresentacaoFromDb(data);
+}
+async function atualizarApresentacaoDb(id, ap) {
+  const base = {
+    tag: ap.tag || "", titulo: ap.titulo || "", descricao: ap.descricao || "",
+    imagem_url: ap.imagemUrl || "", atualizado_em: new Date().toISOString(),
+  };
+  const extra = { data: ap.data || null, resumo: ap.resumo || "" };
+  let { error } = await supabase.from("apresentacoes").update({ ...base, ...extra }).eq("id", id);
+  if (error && ehErroColuna(error)) ({ error } = await supabase.from("apresentacoes").update(base).eq("id", id));
+  if (error) { console.error(error); return false; }
+  return true;
+}
+// Esconde / traz de volta (campos: oculta, data, ordem)
+async function atualizarCamposApresentacaoDb(id, campos) {
+  const { error } = await supabase.from("apresentacoes").update({ ...campos, atualizado_em: new Date().toISOString() }).eq("id", id);
+  if (error) { console.error(error); return false; }
+  return true;
+}
+async function atualizarOrdemApresentacaoDb(id, ordem) {
+  const { error } = await supabase.from("apresentacoes").update({ ordem }).eq("id", id);
+  if (error) console.error(error);
+}
+async function excluirApresentacaoDb(id) {
+  const { error } = await supabase.from("apresentacoes").delete().eq("id", id);
+  if (error) console.error(error);
+}
+// Migração de uma vez só: se a tabela antiga (singular, "apresentacao") tiver conteúdo e a nova
+// lista ainda estiver vazia, aproveita o texto antigo como o primeiro bloco da lista nova.
+async function migrarApresentacaoAntiga() {
+  const { data, error } = await supabase.from("apresentacao").select("*").eq("id", 1).maybeSingle();
+  if (error || !data || !data.titulo) return null;
+  return { tag: data.tag || "", titulo: data.titulo || "", descricao: data.descricao || "" };
+}
+
+async function fetchWorkoutOptions() {
+  const { data, error } = await supabase
+    .from("workouts").select("id, nome, data, codigo")
+    .order("data", { ascending: false }).limit(150);
+  if (error) { console.error(error); return []; }
+  return data;
+}
+
+/* ---------------------------- avaliação de aptidão física ---------------------------- */
+// Perguntas configuráveis (tabela avaliacao_config). Respostas ficam na tabela avaliacoes,
+// que só é lida/apagada via funções (RPC) que conferem a senha — ver arquivo avaliacao_supabase.sql.
+
+const TIPOS_PERGUNTA = [
+  { id: "texto", label: "Texto curto" },
+  { id: "paragrafo", label: "Texto longo" },
+  { id: "numero", label: "Número" },
+  { id: "data", label: "Data" },
+  { id: "escolha", label: "Escolha única" },
+  { id: "multipla", label: "Múltipla escolha" },
+  { id: "simnao", label: "Sim / Não" },
+  { id: "escala", label: "Escala de 0 a 10" },
+];
+const tipoComOpcoes = (t) => t === "escolha" || t === "multipla";
+
+const PERGUNTAS_PADRAO = [
+  { id: "p1", tipo: "numero", titulo: "Idade", obrigatoria: true, opcoes: [] },
+  { id: "p2", tipo: "numero", titulo: "Peso (kg)", obrigatoria: false, opcoes: [] },
+  { id: "p3", tipo: "numero", titulo: "Altura (cm)", obrigatoria: false, opcoes: [] },
+  { id: "p4", tipo: "escolha", titulo: "Objetivo principal", obrigatoria: true,
+    opcoes: ["Emagrecimento", "Ganho de massa", "Condicionamento", "Saúde e qualidade de vida", "Performance"] },
+  { id: "p5", tipo: "simnao", titulo: "Pratica atividade física atualmente?", obrigatoria: true, opcoes: [] },
+  { id: "p6", tipo: "paragrafo", titulo: "Possui lesão, doença ou restrição médica? Descreva.", obrigatoria: false, opcoes: [] },
+  { id: "p7", tipo: "escala", titulo: "Como você avalia seu condicionamento hoje?", obrigatoria: false, opcoes: [] },
+];
+
+async function fetchAvaliacaoConfig() {
+  let { data, error } = await supabase.from("avaliacao_config").select("perguntas, termos").eq("id", 1).maybeSingle();
+  if (error) { // coluna "termos" pode ainda não existir: lê só as perguntas
+    ({ data, error } = await supabase.from("avaliacao_config").select("perguntas").eq("id", 1).maybeSingle());
+  }
+  if (error) { console.error(error); return { perguntas: PERGUNTAS_PADRAO, termos: "" }; }
+  const perguntas = data && Array.isArray(data.perguntas) ? data.perguntas : PERGUNTAS_PADRAO;
+  return { perguntas, termos: (data && data.termos) || "" };
+}
+async function salvarAvaliacaoTermosDb(senha, termos) {
+  const { error } = await supabase.rpc("avaliacao_salvar_termos", { p_senha: senha, p_termos: termos });
+  if (error) console.error(error);
+  return !error;
+}
+async function salvarAvaliacaoPerguntasDb(senha, perguntas) {
+  const { error } = await supabase.rpc("avaliacao_salvar_perguntas", { p_senha: senha, p_perguntas: perguntas });
+  if (error) console.error(error);
+  return !error;
+}
+// Devolve a data/hora oficial do registro (gerada no servidor), ou null se falhar.
+async function enviarAvaliacaoDb(nome, respostas) {
+  const { data, error } = await supabase.rpc("avaliacao_enviar", { p_nome: nome, p_respostas: respostas });
+  if (error) { console.error(error); return null; }
+  return data;
+}
+async function listarAvaliacoesDb(senha) {
+  const { data, error } = await supabase.rpc("avaliacao_listar", { p_senha: senha });
+  if (error) { console.error(error); return null; }
+  return data || [];
+}
+async function excluirAvaliacaoDb(senha, id) {
+  const { error } = await supabase.rpc("avaliacao_excluir", { p_senha: senha, p_id: id });
+  if (error) console.error(error);
+  return !error;
+}
+// Avaliação "desatualizada" = enviada há mais de 3 meses
+function avaliacaoDesatualizada(iso) {
+  if (!iso) return false;
+  const limite = new Date();
+  limite.setMonth(limite.getMonth() - 3);
+  return new Date(iso) < limite;
+}
+// Link só de visualização dos RESULTADOS (sem botão de voltar nem outras telas). Com resultadoId, mostra só aquele resultado.
+function buildShareUrlResultados(workoutId, resultadoId) {
+  const { origin, pathname } = window.location;
+  return `${origin}${pathname}#/v/${workoutId}${resultadoId ? `/${resultadoId}` : ""}`;
+}
+// "2026-10-27" -> "27/10/26"
+function formatarDataCurta(iso) {
+  const d = parseDataLocal(iso);
+  if (!d) return "";
+  return `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}/${String(d.getFullYear()).slice(2)}`;
+}
+function rotuloResultado(r) {
+  const data = formatarDataCurta(r.data);
+  if (r.tipo === "pessoa") return `Resultados de ${r.pessoa || "—"}${data ? ` · ${data}` : ""}`;
+  return `Resultados da turma no dia${data ? `: ${data}` : ""}`;
+}
+// Resultados novos (turma/pessoa) + o campo "Resultado" antigo de cada bloco
+function resultadosUnificados(w) {
+  const novos = (w.resultados || []).map((r) => ({ ...r, rotulo: rotuloResultado(r) }));
+  const antigos = (w.blocos || [])
+    .map((b, i) => ({ b, i }))
+    .filter(({ b }) => (b.resultado || "").trim())
+    .map(({ b, i }) => {
+      const d = b.resultadoData ? new Date(b.resultadoData) : null;
+      return {
+        id: `bloco-${b.id}`, tipo: "bloco", texto: b.resultado, data: d && !isNaN(d) ? dataISOLocal(d) : "",
+        rotulo: `Resultado · Workout ${i + 1}${b.titulo ? ` — ${b.titulo}` : ""}`,
+      };
+    });
+  return [...novos, ...antigos];
+}
+const temResultadoTreino = (w) => (w.resultados || []).length > 0 || (w.blocos || []).some((b) => (b.resultado || "").trim());
+function buildShareUrlAvaliacao() {
+  const { origin, pathname } = window.location;
+  return `${origin}${pathname}#/avaliacao`;
+}
+function formatarDataHoraCompleta(iso) {
+  if (!iso) return "";
+  try {
+    const d = new Date(iso);
+    const data = d.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit", year: "numeric" });
+    const hora = d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    return `${data} às ${hora}`;
+  } catch {
+    return "";
+  }
+}
+
+/* ---------------------------- UI primitives ---------------------------- */
+
+// Nível discreto: só um pontinho com a cor (o nome aparece ao segurar/passar o dedo)
+function PontoNivel({ nome, cor, size = 9 }) {
+  if (!nome) return null;
+  return (
+    <span
+      title={nome}
+      aria-label={`Nível ${nome}`}
+      style={{ display: "inline-block", width: size, height: size, borderRadius: "50%", background: cor, opacity: 0.9, flexShrink: 0, border: "1px solid rgba(255,255,255,0.18)" }}
+    />
+  );
+}
+
+function Stamp({ nome, cor, size = "md" }) {
+  const s = size === "sm" ? { pad: "2px 10px", font: 11 } : { pad: "4px 14px", font: 13 };
+  return (
+    <span style={{
+      display: "inline-block", fontFamily: "'JetBrains Mono', monospace", fontWeight: 700,
+      letterSpacing: "0.06em", textTransform: "uppercase", color: cor, border: `2px solid ${cor}`,
+      borderRadius: 999, padding: s.pad, fontSize: s.font, transform: "rotate(-1.5deg)", background: `${cor}14`,
+    }}>
+      {nome}
+    </span>
+  );
+}
+function Badge({ children }) {
+  return (
+    <span style={{
+      fontFamily: "'JetBrains Mono', monospace", fontSize: 11, fontWeight: 600, letterSpacing: "0.04em",
+      color: "#B9BABF", border: "1px solid #3A3B40", borderRadius: 6, padding: "3px 8px",
+    }}>
+      {children}
+    </span>
+  );
+}
+function Section({ title, icon, children, right }) {
+  return (
+    <div style={{ marginBottom: 22 }}>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 10 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {icon}
+          <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 15, letterSpacing: "0.05em", color: "#F1EFE9", textTransform: "uppercase" }}>
+            {title}
+          </span>
+        </div>
+        {right}
+      </div>
+      {children}
+    </div>
+  );
+}
+// Pergunta da avaliação em destaque: título forte, cartão claro e barra amarela (antes ficava apagado no fundo)
+function FieldPergunta({ label, children }) {
+  const obrig = String(label).trim().endsWith("*");
+  const texto = String(label).replace(/\s*\*\s*$/, "");
+  return (
+    <div style={{ background: "#2A2B31", border: "1px solid #3E3F46", borderLeft: "4px solid #E4DE00", borderRadius: 12, padding: "14px 14px 14px", marginBottom: 14 }}>
+      <div style={{ fontSize: 16.5, fontWeight: 800, color: "#FFFFFF", lineHeight: 1.35, marginBottom: 10 }}>
+        {texto}{obrig && <span style={{ color: "#E4DE00", marginLeft: 5 }}>*</span>}
+      </div>
+      {children}
+    </div>
+  );
+}
+function Field({ label, children }) {
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <div style={{ fontSize: 12, fontWeight: 600, color: "#9A9A94", marginBottom: 5, letterSpacing: "0.02em" }}>{label}</div>
+      {children}
+    </div>
+  );
+}
+const inputStyle = {
+  width: "100%", background: "#1C1D20", border: "1px solid #3A3B40", borderRadius: 8, padding: "10px 12px",
+  color: "#F1EFE9", fontSize: 14, fontFamily: "'Inter', sans-serif", outline: "none", boxSizing: "border-box",
+};
+const estiloDataHora = {
+  display: "block", minWidth: 0, maxWidth: "100%", minHeight: 44, textAlign: "left",
+  WebkitAppearance: "none", appearance: "none",
+};
+function TextInput(props) {
+  const ehData = props.type === "date" || props.type === "time" || props.type === "datetime-local";
+  return <input {...props} style={{ ...inputStyle, ...(ehData ? estiloDataHora : {}), ...(props.style || {}) }} />;
+}
+function TextArea(props) { return <textarea {...props} style={{ ...inputStyle, resize: "vertical", minHeight: 70, ...(props.style || {}) }} />; }
+function AutoTextArea(props) {
+  const ref = useRef(null);
+  // useLayoutEffect: ajusta a altura ANTES de a tela ser desenhada (sem piscar)
+  // e devolve a rolagem do contêiner para o mesmo lugar (evita o cursor desalinhado no iPhone).
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let pai = el.parentElement;
+    while (pai && !(pai.scrollHeight > pai.clientHeight && /(auto|scroll)/.test(getComputedStyle(pai).overflowY))) pai = pai.parentElement;
+    const topo = pai ? pai.scrollTop : 0;
+    el.style.height = "auto";
+    const novaAltura = `${el.scrollHeight}px`;
+    el.style.height = novaAltura;
+    if (pai) pai.scrollTop = topo;
+  }, [props.value]);
+  return (
+    <textarea
+      {...props}
+      ref={ref}
+      style={{ ...inputStyle, resize: "none", minHeight: 88, overflow: "hidden", lineHeight: 1.5, ...(props.style || {}) }}
+    />
+  );
+}
+function Select(props) { return <select {...props} style={{ ...inputStyle, ...(props.style || {}) }}>{props.children}</select>; }
+
+function PrimaryButton({ children, onClick, style, disabled }) {
+  return (
+    <button onClick={onClick} disabled={disabled} style={{
+      background: disabled ? "#4a4910" : "#E4DE00", color: "#0A0A0A", fontWeight: 800, border: "none",
+      borderRadius: 8, padding: "11px 16px", fontSize: 14, letterSpacing: "0.02em",
+      cursor: disabled ? "not-allowed" : "pointer", display: "flex", alignItems: "center",
+      justifyContent: "center", gap: 6, ...style,
+    }}>
+      {children}
+    </button>
+  );
+}
+function GhostButton({ children, onClick, style }) {
+  return (
+    <button onClick={onClick} style={{
+      background: "transparent", color: "#B9BABF", border: "1px solid #3A3B40", borderRadius: 8,
+      padding: "10px 14px", fontSize: 14, cursor: "pointer", display: "flex", alignItems: "center",
+      justifyContent: "center", gap: 6, ...style,
+    }}>
+      {children}
+    </button>
+  );
+}
+// Rola o campo focado para o meio da área visível (evita o campo ficar escondido atrás do teclado)
+// Garante que o campo que está sendo digitado fique visível acima do teclado.
+// Só age se o campo estiver escondido (coberto pelo teclado ou fora do topo) e rola UMA vez.
+function garantirCampoVisivel(el) {
+  if (!el || !el.getBoundingClientRect) return;
+  const vv = window.visualViewport;
+  const topoVisivel = vv ? vv.offsetTop : 0;
+  const alturaVisivel = vv ? vv.height : window.innerHeight;
+  const r = el.getBoundingClientRect();
+  const margemTopo = 80;
+  const escondido = r.top < topoVisivel + 40 || r.bottom > topoVisivel + alturaVisivel - 20;
+  if (!escondido) return;
+  let pai = el.parentElement;
+  while (pai && !(pai.scrollHeight > pai.clientHeight + 1 && /(auto|scroll)/.test(getComputedStyle(pai).overflowY))) pai = pai.parentElement;
+  const delta = r.top - (topoVisivel + margemTopo);
+  if (pai) pai.scrollBy({ top: delta });
+  else window.scrollBy({ top: delta });
+}
+function rolarCampoParaVisivel(e) {
+  const alvo = e.target;
+  if (!alvo || !/^(INPUT|TEXTAREA)$/.test(alvo.tagName)) return;
+  if (["checkbox", "radio", "file", "button", "submit"].includes(alvo.type)) return;
+  // espera o teclado terminar de subir; tenta de novo caso ele ainda esteja animando
+  [300, 650].forEach((ms) => setTimeout(() => {
+    if (document.activeElement === alvo) garantirCampoVisivel(alvo);
+  }, ms));
+}
+
+// Janela que sobe de baixo. A ÁREA INTEIRA rola (não só o miolo), e ganha uma folga no final
+// do tamanho do teclado, para qualquer campo poder subir acima dele.
+function Sheet({ title, onClose, children }) {
+  const [teclado, setTeclado] = useState(0); // altura aproximada do teclado (0 = fechado)
+
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const atualizar = () => {
+      const bruto = Math.round(window.innerHeight - vv.height - vv.offsetTop);
+      const kb = bruto > 120 ? bruto : 0; // ignora pequenas variações da barra do navegador
+      setTeclado((antes) => (Math.abs(antes - kb) < 2 ? antes : kb));
+    };
+    atualizar();
+    vv.addEventListener("resize", atualizar);
+    return () => vv.removeEventListener("resize", atualizar);
+  }, []);
+
+  useEffect(() => {
+    const original = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    return () => { document.body.style.overflow = original; };
+  }, []);
+
+  return (
+    <div
+      onClick={onClose}
+      onFocus={(e) => { e.stopPropagation(); rolarCampoParaVisivel(e); }}
+      style={{
+        position: "fixed", top: 0, left: 0, right: 0, bottom: 0, zIndex: 50,
+        background: "rgba(0,0,0,0.55)", overflowY: "auto", overflowX: "hidden",
+        WebkitOverflowScrolling: "touch", overscrollBehavior: "contain",
+        display: "flex", flexDirection: "column",
+      }}
+    >
+      {/* espaço acima da janela (toque aqui fecha) */}
+      <div style={{ flex: "1 0 44px" }} />
+      <div
+        onClick={(e) => e.stopPropagation()}
+        style={{
+          background: "#212226", width: "100%", maxWidth: 640, alignSelf: "center", flexShrink: 0,
+          borderRadius: "16px 16px 0 0", borderTop: "3px solid #E4DE00",
+          padding: `0 16px ${28 + (teclado ? teclado + 60 : 0)}px`, boxSizing: "border-box",
+        }}
+      >
+        <div style={{
+          position: "sticky", top: 0, zIndex: 2, background: "#212226",
+          display: "flex", justifyContent: "space-between", alignItems: "center", padding: "18px 0 14px",
+        }}>
+          <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 18, color: "#F1EFE9", textTransform: "uppercase", letterSpacing: "0.04em" }}>{title}</span>
+          <button onClick={onClose} style={{ background: "none", border: "none", color: "#9A9A94", cursor: "pointer" }}><X size={22} /></button>
+        </div>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function EmptyState({ text }) {
+  return <div style={{ border: "1px dashed #3A3B40", borderRadius: 10, padding: "24px 16px", textAlign: "center", color: "#8E8F96", fontSize: 13 }}>{text}</div>;
+}
+function Toast({ text }) {
+  if (!text) return null;
+  return (
+    <div style={{
+      position: "fixed", bottom: 90, left: "50%", transform: "translateX(-50%)", background: "#F1EFE9",
+      color: "#0A0A0A", padding: "9px 16px", borderRadius: 999, fontSize: 13, fontWeight: 600,
+      display: "flex", alignItems: "center", gap: 6, zIndex: 100, boxShadow: "0 6px 18px rgba(0,0,0,0.35)",
+    }}>
+      <Check size={14} /> {text}
+    </div>
+  );
+}
+function Spinner({ label = "Carregando..." }) {
+  return <div style={{ color: "#8E8F96", textAlign: "center", padding: 30, fontSize: 13 }}>{label}</div>;
+}
+
+/* ---------------------------- proteção por senha (reutilizável) ---------------------------- */
+
+const DURACAO_SESSAO_MS = 5 * 60 * 1000;
+const SessaoContext = React.createContext({ liberado: () => false, estender: () => {} });
+// Guarda só o horário limite (nunca a senha) para sobreviver a um recarregamento da página
+const CHAVE_DESBLOQUEIO = "cantil_desbloqueio_ate";
+function lerDesbloqueioSalvo() {
+  try {
+    const v = Number(window.sessionStorage.getItem(CHAVE_DESBLOQUEIO));
+    return v > Date.now() ? v : 0;
+  } catch { return 0; }
+}
+function salvarDesbloqueio(v) {
+  try { window.sessionStorage.setItem(CHAVE_DESBLOQUEIO, String(v)); } catch { /* ignora */ }
+}
+
+function useSenhaGate(senhaCorreta) {
+  const { liberado, estender } = useContext(SessaoContext);
+  const [aberto, setAberto] = useState(false);
+  const [valor, setValor] = useState("");
+  const [erro, setErro] = useState(false);
+  const acaoRef = useRef(null);
+
+  const pedir = (acao) => {
+    if (liberado()) {
+      estender();
+      acao();
+      return;
+    }
+    acaoRef.current = acao;
+    setValor("");
+    setErro(false);
+    setAberto(true);
+  };
+
+  const confirmar = () => {
+    if (valor === senhaCorreta) {
+      setAberto(false);
+      estender();
+      const acao = acaoRef.current;
+      acaoRef.current = null;
+      setValor("");
+      if (acao) acao();
+    } else {
+      setErro(true);
+    }
+  };
+
+  const Modal = !aberto ? null : (
+    <Sheet title="Senha necessária" onClose={() => setAberto(false)}>
+      <div style={{ fontSize: 13, color: "#B9BABF", marginBottom: 14, display: "flex", gap: 8, alignItems: "flex-start" }}>
+        <Lock size={16} color="#E4DE00" style={{ flexShrink: 0, marginTop: 1 }} />
+        Só quem tem a senha pode fazer essa alteração. Depois de digitar, fica liberado enquanto você estiver usando o app. A senha só volta a ser pedida após 5 minutos sem atividade.
+      </div>
+      <Field label="Senha">
+        <TextInput
+          type="password"
+          value={valor}
+          onChange={(e) => { setValor(e.target.value); setErro(false); }}
+          onKeyDown={(e) => { if (e.key === "Enter") confirmar(); }}
+          placeholder="Digite a senha"
+          autoFocus
+        />
+      </Field>
+      {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginBottom: 12 }}>Senha incorreta. Tente de novo.</div>}
+      <PrimaryButton onClick={confirmar} style={{ width: "100%" }}>
+        <Lock size={15} /> Confirmar
+      </PrimaryButton>
+    </Sheet>
+  );
+
+  return { pedir, Modal };
+}
+
+function TrocarSenha({ senha, setSenha }) {
+  const { pedir, Modal } = useSenhaGate(senha);
+  const [sheetAberto, setSheetAberto] = useState(false);
+  const [novaSenha, setNovaSenha] = useState("");
+  const [confirmaSenha, setConfirmaSenha] = useState("");
+  const [erro, setErro] = useState("");
+  const [salvando, setSalvando] = useState(false);
+
+  const abrir = () => pedir(() => {
+    setNovaSenha("");
+    setConfirmaSenha("");
+    setErro("");
+    setSheetAberto(true);
+  });
+
+  const salvar = async () => {
+    if (!novaSenha.trim()) { setErro("Digite a nova senha."); return; }
+    if (novaSenha !== confirmaSenha) { setErro("As senhas não coincidem."); return; }
+    setSalvando(true);
+    await salvarConfigDb(novaSenha);
+    setSenha(novaSenha);
+    setSalvando(false);
+    setSheetAberto(false);
+  };
+
+  return (
+    <>
+      <button
+        onClick={abrir}
+        title="Alterar senha"
+        style={{ background: "none", border: "none", color: "#8E8F96", cursor: "pointer", padding: 6, display: "flex", alignItems: "center" }}
+      >
+        <KeyRound size={18} />
+      </button>
+      {Modal}
+      {sheetAberto && (
+        <Sheet title="Alterar senha" onClose={() => setSheetAberto(false)}>
+          <Field label="Nova senha">
+            <TextInput type="password" value={novaSenha} onChange={(e) => setNovaSenha(e.target.value)} placeholder="Nova senha" autoFocus />
+          </Field>
+          <Field label="Confirmar nova senha">
+            <TextInput type="password" value={confirmaSenha} onChange={(e) => setConfirmaSenha(e.target.value)} placeholder="Repita a nova senha" />
+          </Field>
+          {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginBottom: 12 }}>{erro}</div>}
+          <PrimaryButton onClick={salvar} disabled={salvando} style={{ width: "100%" }}>
+            <Save size={16} /> {salvando ? "Salvando..." : "Salvar nova senha"}
+          </PrimaryButton>
+        </Sheet>
+      )}
+    </>
+  );
+}
+
+/* =================================================================
+   BIBLIOTECA DE EXERCÍCIOS
+================================================================= */
+
+/* =================================================================
+   GLOSSÁRIO · siglas e termos do treino (AMRAP, EMOM, Barbell cycling...). Leitura livre, sem senha.
+   Criar, editar e apagar termos pede a senha do treinador. Sempre em ordem alfabética.
+   Tabela glossario (glossario.sql)
+================================================================= */
+async function fetchGlossario() {
+  const { data, error } = await supabase.from("glossario").select("*");
+  if (error) { console.error(error); return null; }
+  return (data || []).map((r) => ({ id: r.id, termo: r.termo || "", descricao: r.descricao || "" }));
+}
+async function salvarTermoDb(t) {
+  const corpo = { termo: t.termo.trim(), descricao: (t.descricao || "").trim(), atualizado_em: new Date().toISOString() };
+  const q = t.id ? supabase.from("glossario").update(corpo).eq("id", t.id) : supabase.from("glossario").insert(corpo);
+  const { data, error } = await q.select().single();
+  if (error) { console.error(error); return null; }
+  return { id: data.id, termo: data.termo, descricao: data.descricao || "" };
+}
+async function excluirTermoDb(id) {
+  const { error } = await supabase.from("glossario").delete().eq("id", id);
+  if (error) console.error(error);
+  return !error;
+}
+const ordenarTermos = (lista) => [...lista].sort((x, y) => x.termo.localeCompare(y.termo, "pt-BR", { sensitivity: "base" }));
+
+function GlossarioCard({ senha }) {
+  const { pedir, Modal } = useSenhaGate(senha);
+  const [aberto, setAberto] = useState(false);
+  const [itens, setItens] = useState(null); // null = ainda carregando / tabela ausente
+  const [indisponivel, setIndisponivel] = useState(false);
+  const [busca, setBusca] = useState("");
+  const [letra, setLetra] = useState("");
+  const [form, setForm] = useState(null);
+  const [salvando, setSalvando] = useState(false);
+  const [erro, setErro] = useState("");
+  const [aviso, setAviso] = useState("");
+  const avisar = (m) => { setAviso(m); setTimeout(() => setAviso(""), 2400); };
+
+  const carregar = async () => {
+    const r = await fetchGlossario();
+    if (r === null) { setIndisponivel(true); setItens([]); } else { setIndisponivel(false); setItens(r); }
+  };
+  useEffect(() => { carregar(); }, []);
+
+  const lista = ordenarTermos(itens || []);
+  const inicial = (t) => { const c = foldTxt(t.termo).trim().charAt(0).toUpperCase(); return /[A-Z]/.test(c) ? c : "#"; };
+  const letras = [...new Set(lista.map(inicial))];
+  const q = foldTxt(busca).trim();
+  const visiveis = lista.filter((t) => (!letra || inicial(t) === letra) && (!q || foldTxt(`${t.termo} ${t.descricao}`).includes(q)));
+  const grupos = [];
+  visiveis.forEach((t) => { const l = inicial(t); const g = grupos[grupos.length - 1]; if (g && g.letra === l) g.itens.push(t); else grupos.push({ letra: l, itens: [t] }); });
+
+  const abrirNovo = () => pedir(() => { setErro(""); setForm({ id: null, termo: "", descricao: "" }); });
+  const abrirEditar = (t) => pedir(() => { setErro(""); setForm({ ...t }); });
+  const salvar = async () => {
+    const termo = form.termo.trim();
+    if (!termo) return setErro("Escreva o termo (ex.: AMRAP).");
+    if (itens.some((x) => x.id !== form.id && foldTxt(x.termo).trim() === foldTxt(termo))) return setErro("Esse termo já existe. Edite o que já está na lista.");
+    setSalvando(true);
+    const r = await salvarTermoDb(form);
+    setSalvando(false);
+    if (!r) return setErro("Não consegui salvar. Rode o glossario.sql no Supabase.");
+    setItens((prev) => (form.id ? prev.map((x) => (x.id === r.id ? r : x)) : [...prev, r]));
+    setForm(null);
+    avisar("Termo salvo");
+  };
+  const excluir = (t) => pedir(async () => {
+    if (!window.confirm(`Apagar "${t.termo}" do glossário?`)) return;
+    if (await excluirTermoDb(t.id)) { setItens((prev) => prev.filter((x) => x.id !== t.id)); avisar("Termo apagado"); }
+  });
+
+  return (
+    <>
+      <button onClick={() => setAberto(true)} style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, background: "#1A1B1E", border: "1px solid #2E2F35", borderLeft: "4px solid #E4DE00", borderRadius: 12, padding: "12px 14px", marginBottom: 12, cursor: "pointer", textAlign: "left" }}>
+        <BookOpen size={22} color="#E4DE00" />
+        <span style={{ flex: 1, minWidth: 0 }}>
+          <span style={{ display: "block", fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF" }}>Glossário</span>
+          <span style={{ display: "block", fontSize: 12, color: "#9A9BA2", marginTop: 2 }}>Siglas e termos do treino (AMRAP, EMOM...) · aberto para todos{itens && itens.length ? ` · ${itens.length} termo${itens.length > 1 ? "s" : ""}` : ""}</span>
+        </span>
+        <ChevronRight size={18} color="#8E8F96" />
+      </button>
+
+      {aberto && (
+        <Sheet title="Glossário" onClose={() => setAberto(false)}>
+          <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+            <div style={{ position: "relative", flex: 1 }}>
+              <Search size={15} style={{ position: "absolute", left: 10, top: 12, color: "#8E8F96" }} />
+              <TextInput placeholder="Buscar termo ou significado..." value={busca} onChange={(e) => setBusca(e.target.value)} style={{ paddingLeft: 32 }} />
+            </div>
+            <button onClick={abrirNovo} title="Novo termo (pede senha)" style={{ background: "#E4DE00", border: "none", borderRadius: 8, width: 42, color: "#0A0A0A", cursor: "pointer" }}><Plus size={20} style={{ margin: "auto" }} /></button>
+          </div>
+          {letras.length > 1 && (
+            <div style={{ display: "flex", gap: 6, overflowX: "auto", marginBottom: 12, paddingBottom: 2 }}>
+              <button onClick={() => setLetra("")} style={chipHy(letra === "")}>Todos</button>
+              {letras.map((l) => <button key={l} onClick={() => setLetra(letra === l ? "" : l)} style={chipHy(letra === l)}>{l}</button>)}
+            </div>
+          )}
+          {indisponivel && <div style={{ fontSize: 13, color: "#FF8A3D", marginBottom: 10, lineHeight: 1.5 }}>O glossário ainda não foi ativado no banco. Rode o arquivo glossario.sql no Supabase.</div>}
+          {itens === null && <Spinner />}
+          {itens !== null && !indisponivel && grupos.length === 0 && <EmptyState text={lista.length ? "Nenhum termo encontrado." : "Nenhum termo ainda. Toque no + para adicionar o primeiro."} />}
+          {grupos.map((g) => (
+            <div key={g.letra} style={{ marginBottom: 14 }}>
+              <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 22, color: "#E4DE00", borderBottom: "1px solid #2E2F35", paddingBottom: 4, marginBottom: 8 }}>{g.letra}</div>
+              {g.itens.map((t) => (
+                <div key={t.id} style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 10, padding: "11px 12px", marginBottom: 8 }}>
+                  <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                    <div style={{ flex: 1, minWidth: 0, fontFamily: "'Outfit', sans-serif", fontSize: 17, color: "#FFFFFF", lineHeight: 1.25 }}>{t.termo}</div>
+                    <Pencil size={15} color="#8E8F96" style={{ cursor: "pointer", flexShrink: 0, marginTop: 3 }} onClick={() => abrirEditar(t)} />
+                    <Trash2 size={15} color="#8E8F96" style={{ cursor: "pointer", flexShrink: 0, marginTop: 3 }} onClick={() => excluir(t)} />
+                  </div>
+                  {t.descricao && <div style={{ fontSize: 15, color: "#D8D9DE", lineHeight: 1.6, marginTop: 6, whiteSpace: "pre-wrap" }}>{t.descricao}</div>}
+                </div>
+              ))}
+            </div>
+          ))}
+          <div style={{ fontSize: 11.5, color: "#6F7076", textAlign: "center", marginTop: 6 }}>Para ler, não precisa de senha. Para criar, editar ou apagar termos, o app pede a senha do treinador.</div>
+        </Sheet>
+      )}
+
+      {form && (
+        <Sheet title={form.id ? "Editar termo" : "Novo termo"} onClose={() => setForm(null)}>
+          <Field label="Termo"><TextInput value={form.termo} onChange={(e) => setForm({ ...form, termo: e.target.value })} placeholder="Ex.: AMRAP, Barbell cycling" /></Field>
+          <Field label="Significado / descrição"><AutoTextArea value={form.descricao} onChange={(e) => setForm({ ...form, descricao: e.target.value })} placeholder="Explique em poucas palavras o que significa." style={{ minHeight: 110 }} /></Field>
+          {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginBottom: 10 }}>{erro}</div>}
+          <div style={{ display: "flex", gap: 10 }}>
+            <GhostButton onClick={() => setForm(null)} style={{ flex: 1 }}>Cancelar</GhostButton>
+            <PrimaryButton onClick={salvar} disabled={salvando} style={{ flex: 2 }}><Save size={16} /> {salvando ? "Salvando..." : "Salvar"}</PrimaryButton>
+          </div>
+        </Sheet>
+      )}
+      {Modal}
+      <Toast text={aviso} />
+    </>
+  );
+}
+
+function BibliotecaTab({ exercicios, recarregar, senha }) {
+  const [busca, setBusca] = useState("");
+  const [sheetAberto, setSheetAberto] = useState(false);
+  const [editando, setEditando] = useState(null);
+  const [salvando, setSalvando] = useState(false);
+  const [novaCategoria, setNovaCategoria] = useState(false);
+  const [filtroNivel, setFiltroNivel] = useState(""); // "" = Todos
+  const [filtroCat, setFiltroCat] = useState(""); // categoria principal ("" = todas)
+  const [catsAbertas, setCatsAbertas] = useState({}); // categorias expandidas (alça suspensa)
+  const [programacoes, setProgramacoes] = useState([]);
+  const [mostrarPend, setMostrarPend] = useState(false);
+  const [abertoId, setAbertoId] = useState(null); // exercício com a descrição "suspensa" aberta
+  const [catAberto, setCatAberto] = useState(false); // janela de categorias
+  const [edicaoCat, setEdicaoCat] = useState({}); // nomes digitados ao renomear categorias
+  const [copiaEx, setCopiaEx] = useState(false); // formulário aberto a partir de "Duplicar"
+  const [sugestoes, setSugestoes] = useState([]); // sugestões vindas dos treinos / ignoradas (tabela sugestoes_exercicios)
+  const [verIgnoradas, setVerIgnoradas] = useState(false);
+  const [pendenteOrigem, setPendenteOrigem] = useState(null); // nome original quando o cadastro vem da lista "A cadastrar"
+  const [form, setForm] = useState({ nome: "", nivel: "", grupoGrande: "", grupoMenor: "", equipamento: "", descricao: "", link: "" });
+  const { pedir, Modal } = useSenhaGate(senha);
+
+  useEffect(() => { (async () => setProgramacoes(await fetchProgramacoes()))(); }, []);
+  useEffect(() => { (async () => setSugestoes((await fetchSugestoesExercicios()) || []))(); }, []);
+
+  // Exercícios usados nas programações (ou sugeridos nos treinos) que ainda NÃO estão na biblioteca.
+  // Nomes parecidos (apelidos) cadastrados contam como "já está na biblioteca". Somem da lista quando cadastrados ou ignorados.
+  const nomesNaBiblioteca = new Set(exercicios.flatMap((e) => variantesDe(e).map(limparNome)));
+  // Excluídas ficam na lista por 15 dias e depois somem da tela (continuam ignoradas: não voltam como pendentes)
+  const DIAS_LIXEIRA = 15;
+  const todasIgnoradas = sugestoes.filter((x) => x.status === "ignorada");
+  const diasRestantes = (x) => (x.excluida_em ? Math.ceil(DIAS_LIXEIRA - (Date.now() - new Date(x.excluida_em).getTime()) / 86400000) : null);
+  const ignoradasLista = todasIgnoradas.filter((x) => { const d = diasRestantes(x); return d === null || d > 0; });
+  const ignoradasChaves = new Set(todasIgnoradas.map((x) => x.chave));
+  useEffect(() => {
+    // as que ainda não têm data de exclusão começam a contar os 15 dias agora
+    const semData = sugestoes.filter((x) => x.status === "ignorada" && "excluida_em" in x && !x.excluida_em);
+    if (!semData.length) return;
+    const agora = new Date().toISOString();
+    (async () => {
+      const { error } = await supabase.from("sugestoes_exercicios").update({ excluida_em: agora }).in("chave", semData.map((x) => x.chave));
+      if (!error) setSugestoes((prev) => prev.map((x) => (semData.some((s) => s.chave === x.chave) ? { ...x, excluida_em: agora } : x)));
+    })();
+  }, [sugestoes]);
+  const pendentesMapa = {};
+  programacoes.forEach((pr) => pr.dias.forEach((d) => exerciciosDoDia(d).forEach((e) => {
+    const k = limparNome(e.nome);
+    if (!k || nomesNaBiblioteca.has(k) || ignoradasChaves.has(k)) return;
+    if (!pendentesMapa[k]) pendentesMapa[k] = { chave: k, nome: e.nome.trim(), n: 0, objetivo: "" };
+    pendentesMapa[k].n++;
+    if (e.objetivo) pendentesMapa[k].objetivo = e.objetivo;
+  })));
+  sugestoes.filter((x) => x.status === "pendente").forEach((x) => {
+    if (!x.chave || nomesNaBiblioteca.has(x.chave)) return;
+    if (!pendentesMapa[x.chave]) pendentesMapa[x.chave] = { chave: x.chave, nome: x.nome, n: 0, objetivo: "" };
+  });
+  const pendentes = Object.values(pendentesMapa).sort((x, y) => y.n - x.n || x.nome.localeCompare(y.nome, "pt-BR"));
+
+  // Categorias em uso (com contagem). As sugeridas só aparecem enquanto a biblioteca ainda não tem nenhuma.
+  const contagemCat = {};
+  exercicios.forEach((e) => { if (e.grupoGrande) contagemCat[e.grupoGrande] = (contagemCat[e.grupoGrande] || 0) + 1; });
+  const categoriasEmUso = Object.keys(contagemCat).sort((a, b) => a.localeCompare(b, "pt-BR"));
+  const categoriasExistentes = categoriasEmUso.length > 0
+    ? categoriasEmUso
+    : [...GRUPOS_SUGERIDOS].sort((a, b) => a.localeCompare(b, "pt-BR"));
+  const aliasAtuais = new Set(String(form.apelidos || "").split(/[,;\n]/).map(limparNome).filter(Boolean));
+  const sugestoesApelido = form.nome.trim().length >= 3
+    ? pendentes.filter((po) => po.chave !== limparNome(form.nome) && !aliasAtuais.has(po.chave) && similaridadeNomes(form.nome, po.nome) >= 0.7).slice(0, 4)
+    : [];
+  const parecidosNaBib = form.nome.trim().length >= 3
+    ? similaresNaBiblioteca(form.nome, exercicios.filter((e) => e.id !== editando), 3)
+    : [];
+  const variacoesDoGrupo = Array.from(new Set(
+    exercicios.filter((e) => e.grupoGrande === form.grupoGrande && e.grupoMenor).map((e) => e.grupoMenor)
+  )).slice(0, 8);
+
+  const abrirNovo = () => pedir(() => {
+    setEditando(null);
+    setPendenteOrigem(null);
+    setCopiaEx(false);
+    setNovaCategoria(false);
+    setForm({ nome: "", nivel: "", grupoGrande: "", grupoMenor: "", equipamento: "", descricao: "", link: "" });
+    setSheetAberto(true);
+  });
+  const abrirNovoComNome = (nome, extra = {}) => pedir(() => {
+    setEditando(null);
+    setPendenteOrigem(nome);
+    setCopiaEx(false);
+    setNovaCategoria(false);
+    setForm({ nome, nivel: "", grupoGrande: "", grupoMenor: "", equipamento: "", descricao: "", link: "", apelidos: extra.apelidos || "" });
+    setSheetAberto(true);
+  });
+
+  // "Mesmo que...": junta um nome pendente a um exercício já cadastrado (vira nome parecido dele)
+  const vincularApelido = (pn, ex) => pedir(async () => {
+    if (!window.confirm(`Vincular "${pn.nome}" como outro nome de "${ex.nome}"?\n\nOs dois passam a contar como o mesmo exercício (busca, sugestões nos treinos e gráficos).`)) return;
+    const novos = [...apelidosDe(ex), pn.nome.trim()];
+    const r = await salvarExercicioDb({ ...ex, apelidos: novos.join(", ") }, ex.id);
+    if (r !== "completo") window.alert("Para guardar nomes parecidos, rode o SQL biblioteca_apelidos_sugestoes.sql no Supabase.");
+    recarregar();
+  });
+  // Excluir uma sugestão que não serve: ela some da lista (dá para restaurar em "ignoradas")
+  const ignorarSugestao = (pn) => pedir(async () => {
+    const atual = sugestoes.find((x) => x.chave === pn.chave);
+    const ok = await salvarSugestoesExercicios([{ nome: pn.nome, status: "ignorada", origem: atual ? atual.origem : "programacao" }]);
+    if (!ok) { window.alert("Para excluir sugestões, rode o SQL biblioteca_apelidos_sugestoes.sql no Supabase."); return; }
+    setSugestoes((await fetchSugestoesExercicios()) || []);
+  });
+  const restaurarSugestao = (x) => pedir(async () => {
+    if (x.origem === "treino") await salvarSugestoesExercicios([{ nome: x.nome, status: "pendente", origem: "treino" }]);
+    else await removerSugestaoExercicio(x.chave);
+    setSugestoes((await fetchSugestoesExercicios()) || []);
+  });
+  const abrirEdicao = (ex) => pedir(() => { setEditando(ex.id); setPendenteOrigem(null); setCopiaEx(false); setNovaCategoria(false); setForm(ex); setSheetAberto(true); });
+  // Duplicar: abre o formulário já preenchido como um exercício NOVO (só é criado quando você salvar)
+  const duplicarExercicio = (ex) => pedir(() => {
+    setEditando(null);
+    setPendenteOrigem(null);
+    setCopiaEx(true);
+    setNovaCategoria(false);
+    setForm({ ...ex, nome: `${ex.nome} (cópia)` });
+    setSheetAberto(true);
+  });
+  const duplicarDoForm = () => {
+    setEditando(null);
+    setPendenteOrigem(null);
+    setCopiaEx(true);
+    setForm({ ...form, nome: `${form.nome} (cópia)` });
+  };
+  const renomearCategoria = (antigo) => pedir(async () => {
+    const novo = (edicaoCat[antigo] !== undefined ? edicaoCat[antigo] : antigo).trim();
+    if (!novo || novo === antigo) return;
+    if (await renomearCategoriaDb(antigo, novo)) { setEdicaoCat({}); recarregar(); }
+  });
+  const removerCategoria = (antigo) => pedir(async () => {
+    if (!window.confirm(`Remover a categoria "${antigo}"? Os ${contagemCat[antigo]} exercícios dela ficam sem grupo.`)) return;
+    if (await renomearCategoriaDb(antigo, "")) { setEdicaoCat({}); recarregar(); }
+  });
+
+  const salvar = async () => {
+    if (!form.nome.trim() || salvando) return;
+    // Veio da lista "A cadastrar" e o nome mudou? Pergunta se troca o nome nas programações também.
+    let trocarNasProgramacoes = false;
+    if (pendenteOrigem && !editando && limparNome(form.nome) !== limparNome(pendenteOrigem)) {
+      trocarNasProgramacoes = window.confirm(
+        `Você mudou o nome de "${pendenteOrigem}" para "${form.nome.trim()}".\n\n` +
+        `OK = trocar o nome também em todas as programações (a pendência some).\n` +
+        `Cancelar = manter "${pendenteOrigem}" nas programações (a pendência continua na lista).`
+      );
+    }
+    setSalvando(true);
+    const resultadoSalvar = await salvarExercicioDb(form, editando);
+    if (resultadoSalvar === "parcial" && (form.apelidos || "").trim()) {
+      window.alert("Salvei o exercício, mas os nomes parecidos não: rode o SQL biblioteca_apelidos_sugestoes.sql no Supabase.");
+    }
+    if (trocarNasProgramacoes) await renomearExercicioNasProgramacoes(pendenteOrigem, form.nome.trim());
+    setProgramacoes(await fetchProgramacoes());
+    setSalvando(false);
+    setSheetAberto(false);
+    setPendenteOrigem(null);
+    recarregar();
+  };
+  // Exclusão só existe dentro da tela de edição (que já exige a senha)
+  const excluirDaEdicao = () => pedir(async () => {
+    if (!editando || !window.confirm("Excluir este exercício? Essa ação não pode ser desfeita.")) return;
+    setSalvando(true);
+    await excluirExercicioDb(editando);
+    setSalvando(false);
+    setSheetAberto(false);
+    recarregar();
+  });
+
+  const textoBuscavelEx = (e) => [e.nome, e.apelidos, e.nivel, e.grupoGrande, e.grupoMenor, e.equipamento, e.descricao]
+    .filter(Boolean).join(" ").toLowerCase();
+  const passaNivel = (e) => !filtroNivel || (filtroNivel === "__sem__" ? !e.nivel : e.nivel === filtroNivel);
+  const passaCat = (e) => !filtroCat || (e.grupoGrande || "Sem grupo") === filtroCat;
+  const buscaAtiva = busca.trim().length > 0;
+  const filtrados = exercicios.filter((e) => passaNivel(e) && passaCat(e) && textoBuscavelEx(e).includes(busca.trim().toLowerCase()));
+  const temSemNivel = exercicios.some((e) => !e.nivel);
+  const opcoesFiltro = [
+    { id: "", label: "Todos" },
+    ...NIVEIS_EXERCICIO.map((n) => ({ id: n, label: n })),
+    ...(temSemNivel ? [{ id: "__sem__", label: "Sem nível" }] : []),
+  ];
+  const grupos = {};
+  filtrados.forEach((e) => { const g = e.grupoGrande || "Sem grupo"; grupos[g] = grupos[g] || []; grupos[g].push(e); });
+
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
+        <div style={{ position: "relative", flex: 1 }}>
+          <Search size={15} style={{ position: "absolute", left: 10, top: 12, color: "#8E8F96" }} />
+          <TextInput placeholder="Buscar por nome, categoria, equipamento, descrição..." value={busca} onChange={(e) => setBusca(e.target.value)} style={{ paddingLeft: 32 }} />
+        </div>
+        <button onClick={abrirNovo} style={{ background: "#E4DE00", border: "none", borderRadius: 8, width: 42, color: "#0A0A0A", cursor: "pointer" }}>
+          <Plus size={20} style={{ margin: "auto" }} />
+        </button>
+      </div>
+
+      <GlossarioCard senha={senha} />
+
+      {(pendentes.length > 0 || ignoradasLista.length > 0) && (
+        <div style={{ background: "#1C1D20", border: "1px solid rgba(255,138,61,0.4)", borderRadius: 10, marginBottom: 12, overflow: "hidden" }}>
+          <button
+            onClick={() => setMostrarPend(!mostrarPend)}
+            style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", background: "none", border: "none", cursor: "pointer", padding: "11px 14px", color: "#FF8A3D", fontSize: 13.5, fontWeight: 700 }}
+          >
+            <span style={{ display: "flex", alignItems: "center", gap: 9 }}><AlertCircle size={17} /> A cadastrar na biblioteca ({pendentes.length})</span>
+            {mostrarPend ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+          </button>
+          {mostrarPend && (
+            <div style={{ padding: "0 14px 12px", borderTop: "1px solid #2E2F34" }}>
+              <div style={{ fontSize: 11.5, color: "#8E8F96", margin: "10px 0 2px", lineHeight: 1.4 }}>
+                Exercícios das programações e dos treinos que ainda não estão na biblioteca. Ao cadastrar, saem da lista sozinhos. Use o <b>×</b> para excluir uma sugestão que não serve.
+              </div>
+              {pendentes.length === 0 && <div style={{ fontSize: 12.5, color: "#9A9A94", marginTop: 10 }}>Nenhuma sugestão pendente.</div>}
+              {pendentes.map((pn) => {
+                const simBib = similaresNaBiblioteca(pn.nome, exercicios, 2);
+                const simPend = pendentes.filter((po) => po.chave !== pn.chave && similaridadeNomes(pn.nome, po.nome) >= 0.7).slice(0, 2);
+                const chipSim = { cursor: "pointer", borderRadius: 999, padding: "5px 10px", fontSize: 11.5, fontWeight: 700, background: "rgba(228,222,0,0.08)", color: "#E4DE00", border: "1px solid rgba(228,222,0,0.4)" };
+                return (
+                  <div key={pn.chave} style={{ marginTop: 12 }}>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: 13.5, fontWeight: 700, color: "#F1EFE9" }}>{pn.nome}</div>
+                        <div style={{ fontSize: 11, color: "#8E8F96" }}>{pn.n > 0 ? `usado ${pn.n}×` : "sugerido nos treinos"}{pn.objetivo ? ` · ${pn.objetivo}` : ""}</div>
+                      </div>
+                      <GhostButton onClick={() => abrirNovoComNome(pn.nome)} style={{ padding: "7px 12px", fontSize: 12.5, flexShrink: 0 }}>
+                        <Plus size={13} /> Cadastrar
+                      </GhostButton>
+                      <button
+                        onClick={() => ignorarSugestao(pn)}
+                        title="Excluir esta sugestão"
+                        style={{ background: "none", border: "1px solid #3A3B40", borderRadius: 8, padding: 7, cursor: "pointer", display: "flex", flexShrink: 0 }}
+                      >
+                        <X size={15} color="#9A9A94" />
+                      </button>
+                    </div>
+                    {(simBib.length > 0 || simPend.length > 0) && (
+                      <div style={{ marginTop: 6, display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }}>
+                        <span style={{ fontSize: 11, color: "#8E8F96" }}>É o mesmo que:</span>
+                        {simBib.map((ex) => (
+                          <button key={ex.id} onClick={() => vincularApelido(pn, ex)} style={chipSim}>{ex.nome}</button>
+                        ))}
+                        {simPend.map((po) => (
+                          <button key={po.chave} onClick={() => abrirNovoComNome(pn.nome, { apelidos: po.nome })} style={chipSim} title="Cadastra este exercício já com o outro nome como nome parecido">{po.nome}</button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+              {ignoradasLista.length > 0 && (
+                <div style={{ marginTop: 14, borderTop: "1px solid #2E2F34", paddingTop: 10 }}>
+                  <button onClick={() => setVerIgnoradas(!verIgnoradas)} style={{ background: "none", border: "none", color: "#9A9A94", fontSize: 12, textDecoration: "underline", cursor: "pointer", padding: 0 }}>
+                    {verIgnoradas ? "Esconder ignoradas" : `Sugestões excluídas (${ignoradasLista.length})`}
+                  </button>
+                  {verIgnoradas && ignoradasLista.map((x) => (
+                    <div key={x.chave} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginTop: 8 }}>
+                      <span style={{ fontSize: 12.5, color: "#9A9A94" }}>{x.nome}{diasRestantes(x) !== null && <span style={{ color: "#6F7076" }}> · some em {diasRestantes(x)} dia{diasRestantes(x) === 1 ? "" : "s"}</span>}</span>
+                      <button onClick={() => restaurarSugestao(x)} style={{ background: "none", border: "none", color: "#E4DE00", fontSize: 12, fontWeight: 700, cursor: "pointer", padding: 0 }}>restaurar</button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* CATEGORIA = filtro principal */}
+      {(() => {
+        const cats = [...categoriasEmUso, ...(exercicios.some((e) => !e.grupoGrande) ? ["Sem grupo"] : [])];
+        const contar = (c) => exercicios.filter((e) => (e.grupoGrande || "Sem grupo") === c).length;
+        const chipCat = (ativo) => ({
+          flexShrink: 0, background: ativo ? "#E4DE00" : "#1C1D20", color: ativo ? "#0A0A0A" : "#D0D1D6",
+          border: `1px solid ${ativo ? "#E4DE00" : "#3A3B40"}`, borderRadius: 999, padding: "8px 14px",
+          fontSize: 13.5, fontWeight: ativo ? 800 : 600, cursor: "pointer", whiteSpace: "nowrap",
+        });
+        return (
+          <div style={{ display: "flex", gap: 6, marginBottom: 8, overflowX: "auto", paddingBottom: 2 }}>
+            <button onClick={() => setFiltroCat("")} style={chipCat(filtroCat === "")}>Todas</button>
+            {cats.map((c) => (
+              <button key={c} onClick={() => setFiltroCat(filtroCat === c ? "" : c)} style={chipCat(filtroCat === c)}>
+                {c} <span style={{ opacity: 0.65, fontWeight: 600 }}>{contar(c)}</span>
+              </button>
+            ))}
+            <button
+              onClick={() => setCatAberto(true)}
+              style={{ flexShrink: 0, background: "none", border: "1px dashed #3A3B40", borderRadius: 999, padding: "8px 14px", fontSize: 13, fontWeight: 600, color: "#A9AAB1", cursor: "pointer", whiteSpace: "nowrap" }}
+            >
+              ✎ Categorias
+            </button>
+          </div>
+        );
+      })()}
+      {/* Nível = filtro secundário */}
+      <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 14, overflowX: "auto" }}>
+        <span style={{ fontSize: 11.5, color: "#8E8F96", fontWeight: 700, flexShrink: 0 }}>Nível:</span>
+        {opcoesFiltro.map((o) => {
+          const ativo = filtroNivel === o.id;
+          return (
+            <button
+              key={o.id || "todos"}
+              onClick={() => setFiltroNivel(o.id)}
+              style={{
+                flexShrink: 0, background: ativo ? "rgba(228,222,0,0.16)" : "none", color: ativo ? "#E4DE00" : "#A9AAB1",
+                border: `1px solid ${ativo ? "#E4DE00" : "#33343A"}`, borderRadius: 999, padding: "4px 11px",
+                fontSize: 12, fontWeight: ativo ? 800 : 600, cursor: "pointer", whiteSpace: "nowrap",
+              }}
+            >
+              {o.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {Object.keys(grupos).length === 0 && (
+        <EmptyState text={exercicios.length === 0 ? "Nenhum exercício ainda. Toque em + para adicionar o primeiro." : "Nenhum exercício encontrado neste filtro."} />
+      )}
+
+      {Object.entries(grupos).map(([grupo, lista]) => {
+        const aberta = catsAbertas[grupo] ?? (buscaAtiva || filtroCat === grupo);
+        return (
+        <div key={grupo} style={{ marginBottom: 12, background: "#1A1B1E", border: "1px solid #2A2B30", borderLeft: "3px solid #E4DE00", borderRadius: 12, overflow: "hidden" }}>
+          <button
+            onClick={() => setCatsAbertas({ ...catsAbertas, [grupo]: !aberta })}
+            style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, background: "none", border: "none", cursor: "pointer", padding: "14px 14px", textAlign: "left" }}
+          >
+            <Layers size={18} color="#E4DE00" />
+            <span style={{ flex: 1, minWidth: 0, fontFamily: "'Outfit', sans-serif", fontSize: 17, color: "#FFFFFF" }}>{grupo}</span>
+            <span style={{ fontSize: 12, fontWeight: 700, color: "#0A0A0A", background: "#E4DE00", borderRadius: 999, padding: "2px 9px" }}>{lista.length}</span>
+            {aberta ? <ChevronUp size={20} color="#A9AAB1" /> : <ChevronDown size={20} color="#A9AAB1" />}
+          </button>
+          {aberta && (
+          <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "0 10px 12px" }}>
+            {lista.map((ex) => {
+              const aberto = abertoId === ex.id;
+              return (
+                <div key={ex.id} style={{ background: "#212226", border: "1px solid #2E2F34", borderRadius: 10, overflow: "hidden" }}>
+                  <button
+                    onClick={() => setAbertoId(aberto ? null : ex.id)}
+                    style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, background: "none", border: "none", cursor: "pointer", padding: "12px 14px", textAlign: "left" }}
+                  >
+                    <span style={{ fontWeight: 700, color: "#F1EFE9", fontSize: 14 }}>{ex.nome}</span>
+                    {aberto ? <ChevronUp size={16} color="#8E8F96" /> : <ChevronDown size={16} color="#8E8F96" />}
+                  </button>
+                  {aberto && (
+                    <div style={{ padding: "10px 14px 12px", borderTop: "1px solid #2E2F34" }}>
+                      {(ex.nivel || ex.grupoMenor) && (
+                        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 6 }}>
+                          {ex.nivel && <Badge>{ex.nivel}</Badge>}
+                          {ex.grupoMenor && <Badge>{ex.grupoMenor}</Badge>}
+                        </div>
+                      )}
+                      {ex.equipamento && <div style={{ fontSize: 12, color: "#9A9A94" }}>Equip: {ex.equipamento}</div>}
+                      {apelidosDe(ex).length > 0 && <div style={{ fontSize: 12, color: "#9A9A94", marginTop: 3 }}>Também chamado: {apelidosDe(ex).join(", ")}</div>}
+                      {ex.descricao && <div style={{ fontSize: 12.5, color: "#B9BABF", marginTop: 6, lineHeight: 1.45, whiteSpace: "pre-wrap" }}>{ex.descricao}</div>}
+                      {!ex.descricao && !ex.equipamento && !ex.grupoMenor && !ex.nivel && !ex.link && (
+                        <div style={{ fontSize: 12, color: "#5f6066" }}>Sem descrição ainda.</div>
+                      )}
+                      {ex.link && (
+                        <a
+                          href={ex.link}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          style={{ display: "inline-flex", alignItems: "center", gap: 5, marginTop: 8, color: "#E4DE00", fontSize: 12.5, fontWeight: 700, textDecoration: "none" }}
+                        >
+                          <PlayCircle size={14} /> Ver demonstração
+                        </a>
+                      )}
+                      <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+                        <GhostButton onClick={() => abrirEdicao(ex)} style={{ flex: 1, padding: "8px 10px", fontSize: 13 }}><Pencil size={13} /> Editar</GhostButton>
+                        <GhostButton onClick={() => duplicarExercicio(ex)} style={{ flex: 1, padding: "8px 10px", fontSize: 13 }}><Copy size={13} /> Duplicar</GhostButton>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          )}
+        </div>
+        );
+      })}
+
+      {catAberto && (
+        <Sheet title="Categorias" onClose={() => { setCatAberto(false); setEdicaoCat({}); }}>
+          <div style={{ fontSize: 12.5, color: "#9A9A94", marginBottom: 14, lineHeight: 1.45 }}>
+            Renomeie as categorias (grupo grande). Isso muda todos os exercícios do grupo. Se o novo nome já existir, os dois grupos se juntam.
+          </div>
+          {categoriasEmUso.length === 0 && <div style={{ fontSize: 12.5, color: "#8E8F96" }}>Ainda não há categorias em uso.</div>}
+          {categoriasEmUso.map((c) => {
+            const valor = edicaoCat[c] !== undefined ? edicaoCat[c] : c;
+            const mudou = valor.trim() && valor.trim() !== c;
+            return (
+              <div key={c} style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 10, padding: 12, marginBottom: 10 }}>
+                <TextInput value={valor} onChange={(e) => setEdicaoCat({ ...edicaoCat, [c]: e.target.value })} />
+                <div style={{ fontSize: 11.5, color: "#8E8F96", margin: "6px 0 8px" }}>{contagemCat[c]} exercício{contagemCat[c] === 1 ? "" : "s"}</div>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <PrimaryButton onClick={() => renomearCategoria(c)} disabled={!mudou} style={{ flex: 1, padding: "8px 10px", fontSize: 13 }}>Salvar nome</PrimaryButton>
+                  <GhostButton onClick={() => removerCategoria(c)} style={{ flex: 1, padding: "8px 10px", fontSize: 13, color: "#E6483F", borderColor: "#E6483F55" }}><Trash2 size={13} /> Remover</GhostButton>
+                </div>
+              </div>
+            );
+          })}
+        </Sheet>
+      )}
+
+      {sheetAberto && (
+        <Sheet title={editando ? "Editar exercício" : copiaEx ? "Exercício duplicado" : pendenteOrigem ? "Cadastrar exercício" : "Novo exercício"} onClose={() => setSheetAberto(false)}>
+          {pendenteOrigem && !editando && (
+            <div style={{ fontSize: 12.5, color: "#FF8A3D", background: "rgba(255,138,61,0.08)", border: "1px solid rgba(255,138,61,0.35)", borderRadius: 8, padding: "8px 10px", marginBottom: 14, lineHeight: 1.45 }}>
+              Nome usado nas programações: <b>{pendenteOrigem}</b>. Você pode mudar o nome abaixo; ao salvar com outro nome, o app pergunta se troca nas programações também.
+            </div>
+          )}
+          {copiaEx && (
+            <div style={{ fontSize: 12.5, color: "#E4DE00", background: "rgba(228,222,0,0.08)", border: "1px solid rgba(228,222,0,0.3)", borderRadius: 8, padding: "8px 10px", marginBottom: 14, lineHeight: 1.4 }}>
+              Cópia pronta para editar. Ajuste o nome e o que precisar e toque em Salvar para criar o exercício novo.
+            </div>
+          )}
+          <Field label="Nome do exercício">
+            <TextInput value={form.nome} onChange={(e) => setForm({ ...form, nome: e.target.value })} placeholder="Ex: Snatch" />
+          </Field>
+          <Field label="Nomes parecidos (mesmo exercício)">
+            <TextInput value={form.apelidos || ""} onChange={(e) => setForm({ ...form, apelidos: e.target.value })} placeholder="Ex: Agachamento livre, Bodyweight squat" />
+            <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 6, lineHeight: 1.4 }}>
+              Outros nomes para o MESMO exercício (separe por vírgula). Na busca, nas sugestões dos treinos e nos gráficos, todos contam como este.
+            </div>
+            {sugestoesApelido.length > 0 && (
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8, alignItems: "center" }}>
+                <span style={{ fontSize: 11, color: "#8E8F96" }}>Pendentes parecidos:</span>
+                {sugestoesApelido.map((po) => (
+                  <button key={po.chave} type="button" onClick={() => setForm({ ...form, apelidos: [...apelidosDe(form), po.nome].join(", ") })}
+                    style={{ cursor: "pointer", borderRadius: 999, padding: "5px 11px", fontSize: 12, fontWeight: 700, background: "rgba(228,222,0,0.08)", color: "#E4DE00", border: "1px solid rgba(228,222,0,0.4)" }}>
+                    + {po.nome}
+                  </button>
+                ))}
+              </div>
+            )}
+            {parecidosNaBib.length > 0 && !editando && (
+              <div style={{ fontSize: 11.5, color: "#FF8A3D", marginTop: 8, lineHeight: 1.4 }}>
+                Já existe algo parecido na biblioteca: {parecidosNaBib.map((x) => x.nome).join(", ")}. Se for o mesmo exercício, edite aquele e use "Nomes parecidos" em vez de cadastrar de novo.
+              </div>
+            )}
+          </Field>
+          <Field label="Nível (categoria mãe)">
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {NIVEIS_EXERCICIO.map((n) => (
+                <Chip key={n} ativo={form.nivel === n} onClick={() => setForm({ ...form, nivel: form.nivel === n ? "" : n })}>{n}</Chip>
+              ))}
+            </div>
+          </Field>
+          <Field label="Grupo grande (categoria)">
+            <Select
+              value={novaCategoria ? "__nova__" : form.grupoGrande}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === "__nova__") { setNovaCategoria(true); setForm({ ...form, grupoGrande: "" }); }
+                else { setNovaCategoria(false); setForm({ ...form, grupoGrande: v }); }
+              }}
+            >
+              <option value="">Selecione uma categoria...</option>
+              {categoriasExistentes.map((c) => <option key={c} value={c}>{c}</option>)}
+              <option value="__nova__">+ Criar nova categoria...</option>
+            </Select>
+            {novaCategoria && (
+              <TextInput
+                value={form.grupoGrande}
+                onChange={(e) => setForm({ ...form, grupoGrande: e.target.value })}
+                placeholder="Digite o nome da nova categoria"
+                style={{ marginTop: 6 }}
+                autoFocus
+              />
+            )}
+          </Field>
+          <Field label="Variação (opcional)">
+            <TextInput value={form.grupoMenor} onChange={(e) => setForm({ ...form, grupoMenor: e.target.value })} placeholder="Ex: Unilateral, Isométrico, Com kettlebell" />
+            <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 6, lineHeight: 1.4 }}>
+              Serve para separar versões do mesmo tipo de exercício dentro do grupo (ex.: grupo "Agachamento" → variação "Unilateral").
+            </div>
+            {variacoesDoGrupo.length > 0 && (
+              <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+                {variacoesDoGrupo.map((v) => (
+                  <button key={v} type="button" onClick={() => setForm({ ...form, grupoMenor: v })}
+                    style={{ cursor: "pointer", borderRadius: 999, padding: "5px 11px", fontSize: 12, fontWeight: 600, background: "#1C1D20", color: "#B9BABF", border: "1px solid #3A3B40" }}>
+                    {v}
+                  </button>
+                ))}
+              </div>
+            )}
+          </Field>
+          <Field label="Equipamento">
+            <TextInput value={form.equipamento} onChange={(e) => setForm({ ...form, equipamento: e.target.value })} placeholder="Ex: Barra, anilhas" />
+          </Field>
+          <Field label="Descrição / técnica">
+            <AutoTextArea value={form.descricao} onChange={(e) => setForm({ ...form, descricao: e.target.value })} placeholder="Pontos-chave de execução..." />
+          </Field>
+          <Field label="Link de demonstração (vídeo)">
+            <TextInput type="url" value={form.link || ""} onChange={(e) => setForm({ ...form, link: e.target.value })} placeholder="Cole o link do vídeo (YouTube, Instagram...)" />
+          </Field>
+          <PrimaryButton onClick={salvar} disabled={salvando} style={{ width: "100%", marginTop: 6 }}>
+            <Save size={16} /> {salvando ? "Salvando..." : "Salvar exercício"}
+          </PrimaryButton>
+          {editando && (
+            <GhostButton onClick={duplicarDoForm} style={{ width: "100%", marginTop: 10 }}>
+              <Copy size={15} /> Duplicar este exercício
+            </GhostButton>
+          )}
+          {editando && (
+            <GhostButton onClick={excluirDaEdicao} style={{ width: "100%", marginTop: 10, color: "#E6483F", borderColor: "#E6483F55" }}>
+              <Trash2 size={15} /> Excluir exercício
+            </GhostButton>
+          )}
+        </Sheet>
+      )}
+      {Modal}
+    </div>
+  );
+}
+
+/* =================================================================
+   WORKOUTS
+================================================================= */
+
+function blocoVazio() {
+  return { id: uid(), titulo: "", nivel: "Verde", formato: FORMATOS[0], timeCap: "", requisitos: "", objetivos: "", conteudo: "", resultado: "", resultadoData: null };
+}
+
+// "Espécie de IA": lê um texto colado e distribui nos campos certos (G-WARM UP, E-WARM UP,
+// SKILL, blocos do WORKOUT com formato/time cap/objetivos/requisitos/conteúdo).
+// É um reconhecimento por padrões de texto (não manda nada pra fora, roda tudo local).
+function interpretarTextoTreino(textoBruto) {
+  const linhas = textoBruto
+    .replace(/[’‘]/g, "'")
+    .replace(/[“”]/g, '"')
+    .split("\n")
+    .map((l) => l.trim());
+
+  const resultado = { warmupGeral: "", warmupEspecifico: "", skill: "", blocos: [] };
+  let modo = null;
+  let blocoAtual = null;
+
+  const limparMarcador = (linha) => linha.replace(/^[-*•·]\s*/, "").trim();
+
+  const finalizarBloco = () => {
+    if (blocoAtual) {
+      blocoAtual.conteudo = blocoAtual.conteudo.trim();
+      blocoAtual.objetivos = blocoAtual.objetivos.trim();
+      blocoAtual.requisitos = blocoAtual.requisitos.trim();
+      resultado.blocos.push(blocoAtual);
+    }
+  };
+
+  for (const linha of linhas) {
+    if (!linha) continue;
+
+    if (/^G[\s-]*WARM[\s-]*UP/i.test(linha)) { modo = "warmupGeral"; continue; }
+    if (/^E[\s-]*WARM[\s-]*UP/i.test(linha)) { modo = "warmupEspecifico"; continue; }
+    if (/^SKILL\b/i.test(linha)) { modo = "skill"; continue; }
+
+    const matchWorkout = linha.match(/^WORKOUT\b\s*(\d*)\s*[-–—:]?\s*(.*)$/i);
+    if (matchWorkout) {
+      finalizarBloco();
+      const resto = matchWorkout[2] || "";
+      const timeCapMatch = resto.match(/(\d+)\s*'|(\d+)\s*min/i);
+      const timeCap = timeCapMatch ? (timeCapMatch[1] ? `${timeCapMatch[1]}'` : `${timeCapMatch[2]}min`) : "";
+      const formatoEncontrado = FORMATOS.find((f) => resto.toUpperCase().includes(f));
+      blocoAtual = {
+        id: uid(), titulo: "", nivel: "Verde",
+        formato: formatoEncontrado || FORMATOS[0],
+        timeCap, requisitos: "", objetivos: "", conteudo: "",
+      };
+      modo = "blocoConteudo";
+      continue;
+    }
+
+    const matchObjetivo = linha.match(/^objetivos?:?\s*(.*)$/i);
+    if (matchObjetivo && blocoAtual) {
+      blocoAtual.objetivos = (blocoAtual.objetivos ? blocoAtual.objetivos + " " : "") + matchObjetivo[1];
+      modo = "blocoConteudo";
+      continue;
+    }
+    const matchRequisitos = linha.match(/^requisitos?:?\s*(.*)$/i);
+    if (matchRequisitos && blocoAtual) {
+      blocoAtual.requisitos = (blocoAtual.requisitos ? blocoAtual.requisitos + " " : "") + matchRequisitos[1];
+      modo = "blocoConteudo";
+      continue;
+    }
+
+    const linhaLimpa = limparMarcador(linha);
+    if (modo === "warmupGeral") resultado.warmupGeral += (resultado.warmupGeral ? "\n" : "") + linhaLimpa;
+    else if (modo === "warmupEspecifico") resultado.warmupEspecifico += (resultado.warmupEspecifico ? "\n" : "") + linhaLimpa;
+    else if (modo === "skill") resultado.skill += (resultado.skill ? "\n" : "") + linhaLimpa;
+    else if (modo === "blocoConteudo" && blocoAtual) blocoAtual.conteudo += (blocoAtual.conteudo ? "\n" : "") + linhaLimpa;
+  }
+  finalizarBloco();
+  return resultado;
+}
+
+// Campo de texto que sugere exercícios da biblioteca enquanto você digita a linha atual
+function TextoComSugestao({ value, onChange, biblioteca = [], onSugerir, ...resto }) {
+  const [caret, setCaret] = useState(0);
+  const [focado, setFocado] = useState(false);
+  const alvo = useRef(null);
+  const texto = value || "";
+  const pos = Math.min(caret, texto.length);
+  const ini = pos === 0 ? 0 : texto.lastIndexOf("\n", pos - 1) + 1;
+  let fim = texto.indexOf("\n", pos);
+  if (fim === -1) fim = texto.length;
+  const linha = texto.slice(ini, fim);
+  const prefixo = (PREFIXO_QTD.exec(linha) || [""])[0];
+  const consulta = limparNome(linha.slice(prefixo.length));
+  const nomeNovo = limparCandidato(linha.slice(prefixo.length));
+
+  let sugestoes = [];
+  let podeSugerir = false;
+  if (focado && consulta.length >= 2 && biblioteca.length > 0) {
+    // procura no nome e nos nomes parecidos (apelidos) de cada exercício
+    const cand = biblioteca.map((b) => ({ b, ns: variantesDe(b).map(limparNome).filter(Boolean) })).filter((x) => x.ns.length);
+    if (!cand.some((x) => x.ns.includes(consulta))) {
+      sugestoes = cand
+        .filter((x) => x.ns.some((n) => n.includes(consulta)))
+        .sort((x, y) => (x.ns.some((n) => n.startsWith(consulta)) ? 0 : 1) - (y.ns.some((n) => n.startsWith(consulta)) ? 0 : 1) || x.b.nome.length - y.b.nome.length)
+        .slice(0, 5)
+        .map((x) => x.b);
+      podeSugerir = !!onSugerir && consulta.length >= 4 && nomeNovo.length >= 3;
+    }
+  }
+
+  const rastrear = (e) => { alvo.current = e.target; setCaret(e.target.selectionStart || 0); };
+  const aplicar = (nome) => {
+    const novo = texto.slice(0, ini) + prefixo + nome + texto.slice(fim);
+    const novoCaret = ini + prefixo.length + nome.length;
+    onChange({ target: { value: novo } });
+    setCaret(novoCaret);
+    requestAnimationFrame(() => {
+      const el = alvo.current;
+      if (el) { el.focus(); el.setSelectionRange(novoCaret, novoCaret); }
+    });
+  };
+
+  return (
+    <>
+      <AutoTextArea
+        {...resto}
+        value={value}
+        onChange={(e) => { onChange(e); rastrear(e); }}
+        onSelect={rastrear}
+        onKeyUp={rastrear}
+        onClick={rastrear}
+        onFocus={(e) => { setFocado(true); rastrear(e); }}
+        onBlur={() => setTimeout(() => setFocado(false), 180)}
+      />
+      {(sugestoes.length > 0 || podeSugerir) && (
+        <div style={{ display: "flex", alignItems: "center", gap: 6, overflowX: "auto", marginTop: 6, paddingBottom: 2 }}>
+          <Sparkles size={14} color="#E4DE00" style={{ flexShrink: 0 }} />
+          {sugestoes.map((b) => (
+            <button
+              key={b.id}
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => aplicar(b.nome)}
+              style={{
+                flexShrink: 0, whiteSpace: "nowrap", cursor: "pointer", borderRadius: 999, padding: "6px 12px",
+                background: "rgba(228,222,0,0.10)", color: "#E4DE00", border: "1px solid rgba(228,222,0,0.45)", fontSize: 12.5, fontWeight: 700,
+              }}
+            >
+              {b.nome}
+            </button>
+          ))}
+          {podeSugerir && (
+            <button
+              type="button"
+              title={`Enviar "${nomeNovo}" para a lista "A cadastrar" da Biblioteca`}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onSugerir(nomeNovo)}
+              style={{
+                flexShrink: 0, whiteSpace: "nowrap", cursor: "pointer", borderRadius: 999, padding: "6px 12px",
+                background: "none", color: "#FF8A3D", border: "1px dashed rgba(255,138,61,0.6)", fontSize: 12.5, fontWeight: 700,
+              }}
+            >
+              + à biblioteca
+            </button>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+// Janela: exercícios do treino que não estão na biblioteca -> enviar para a lista "A cadastrar"
+function ForaDaBibliotecaSheet({ candidatos, onEnviar, onFechar }) {
+  const [marcados, setMarcados] = useState({});
+  const [enviando, setEnviando] = useState(false);
+  const escolhidos = candidatos.filter((n) => marcados[n] !== false);
+  const enviar = async () => {
+    if (enviando || escolhidos.length === 0) return;
+    setEnviando(true);
+    const ok = await onEnviar(escolhidos);
+    setEnviando(false);
+    if (ok) onFechar();
+  };
+  return (
+    <Sheet title="Fora da biblioteca" onClose={onFechar}>
+      <div style={{ fontSize: 12.5, color: "#9A9A94", marginBottom: 12, lineHeight: 1.45 }}>
+        Estes exercícios do treino não estão na biblioteca. Marque os que quer enviar para a lista "A cadastrar" (na Biblioteca).
+      </div>
+      {candidatos.map((n) => (
+        <label key={n} style={{ display: "flex", alignItems: "center", gap: 10, padding: "10px 12px", background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 8, marginBottom: 6, cursor: "pointer" }}>
+          <input type="checkbox" checked={marcados[n] !== false} onChange={(e) => setMarcados({ ...marcados, [n]: e.target.checked })} style={{ width: 18, height: 18, flexShrink: 0 }} />
+          <span style={{ fontSize: 13.5, fontWeight: 700, color: "#F1EFE9" }}>{n}</span>
+        </label>
+      ))}
+      <div style={{ display: "flex", gap: 10, marginTop: 14 }}>
+        <GhostButton onClick={onFechar} style={{ flex: 1 }}>Cancelar</GhostButton>
+        <PrimaryButton onClick={enviar} disabled={enviando || escolhidos.length === 0} style={{ flex: 1.4 }}>
+          <Check size={16} /> {enviando ? "Enviando..." : `Enviar ${escolhidos.length}`}
+        </PrimaryButton>
+      </div>
+    </Sheet>
+  );
+}
+
+// Aptidão primeiro; embaixo dela, os exercícios que a trabalham (uma busca só por aptidão, vírgula adiciona vários)
+function EditorPorAptidao({ itens, setItens, biblioteca, objetivoDe, jaNoDia }) {
+  const [novos, setNovos] = useState([]);
+  const [menu, setMenu] = useState(false);
+  const [movendo, setMovendo] = useState({});
+  const mapa = new Map();
+  itens.forEach((it, j) => {
+    const k = normalizarTexto(it.objetivo);
+    if (!mapa.has(k)) mapa.set(k, { apt: (it.objetivo || "").trim(), itens: [] });
+    mapa.get(k).itens.push({ it, j });
+  });
+  const grupos = [...mapa.values()];
+  novos.forEach((apt) => { if (!mapa.has(normalizarTexto(apt))) grupos.push({ apt, itens: [], novo: true }); });
+  const presentes = new Set(grupos.map((g) => normalizarTexto(g.apt)));
+  const mesmo = (x, y) => normalizarTexto(x) === normalizarTexto(y);
+  const adicionar = (nome, apt) => {
+    setItens((prev) => [...prev, { nome, objetivo: apt || (objetivoDe ? objetivoDe(nome) : "") || "" }]);
+    if (apt) setNovos((p) => p.filter((x) => !mesmo(x, apt)));
+  };
+  const trocarGrupo = (g, nova) => {
+    if (g.novo) setNovos((p) => p.map((x) => (mesmo(x, g.apt) ? nova : x)));
+    else setItens((prev) => prev.map((it) => (mesmo(it.objetivo, g.apt) ? { ...it, objetivo: nova } : it)));
+  };
+  const criar = (apt) => { setNovos((p) => (p.some((x) => mesmo(x, apt)) ? p : [...p, apt])); setMenu(false); };
+  return (
+    <div>
+      {grupos.map((g) => (
+        <div key={normalizarTexto(g.apt) || "sem-aptidao"} style={{ background: "#1C1D20", border: "1px solid #34353B", borderLeft: "4px solid #E4DE00", borderRadius: 10, padding: "10px 10px 8px", marginBottom: 8 }}>
+          <div style={{ fontSize: 10.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.08em", marginBottom: 6 }}>
+            APTIDÃO DESENVOLVIDA{g.itens.length > 0 && <span style={{ color: "#8E8F96" }}> · {g.itens.length} exercício{g.itens.length > 1 ? "s" : ""}</span>}
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <div style={{ flex: 1, minWidth: 0 }}><ObjetivoSelect valor={g.apt} onChange={(v) => trocarGrupo(g, v)} /></div>
+            {g.novo && <X size={18} color="#8E8F96" style={{ cursor: "pointer", flexShrink: 0 }} onClick={() => setNovos((p) => p.filter((x) => !mesmo(x, g.apt)))} />}
+          </div>
+          {g.itens.map(({ it, j }) => {
+            const ja = jaNoDia && jaNoDia.has(limparNome(it.nome));
+            return (
+              <div key={j} style={{ padding: "8px 2px 4px", borderTop: "1px solid #2A2B30", marginTop: 8, opacity: ja ? 0.55 : 1 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 14, fontWeight: 700, color: "#F1EFE9" }}>{it.nome}</div>
+                    {ja && <div style={{ fontSize: 10.5, color: "#8E8F96", marginTop: 2 }}>já está neste dia · será ignorado</div>}
+                  </div>
+                  <button type="button" onClick={() => setMovendo({ ...movendo, [j]: !movendo[j] })} style={{ background: "none", border: "none", color: "#8E8F96", fontSize: 11.5, textDecoration: "underline", cursor: "pointer", padding: 2 }}>mover</button>
+                  <X size={17} color="#8E8F96" style={{ cursor: "pointer", flexShrink: 0 }} onClick={() => setItens((prev) => prev.filter((_, k) => k !== j))} />
+                </div>
+                {movendo[j] && (
+                  <div style={{ marginTop: 6 }}>
+                    <div style={{ fontSize: 11, color: "#8E8F96", marginBottom: 4 }}>Passar este exercício para a aptidão:</div>
+                    <ObjetivoSelect valor={it.objetivo} onChange={(v) => { setItens((prev) => prev.map((x, k) => (k === j ? { ...x, objetivo: v } : x))); setMovendo({ ...movendo, [j]: false }); }} />
+                  </div>
+                )}
+              </div>
+            );
+          })}
+          <AdicionarExercicio biblioteca={biblioteca} placeholder="+ Exercícios desta aptidão (use vírgula para vários)" onAdd={(nome) => adicionar(nome, g.apt)} />
+        </div>
+      ))}
+      <button type="button" onClick={() => setMenu(!menu)} style={{ width: "100%", cursor: "pointer", background: "none", border: "1px dashed #E4DE0088", color: "#E4DE00", borderRadius: 10, padding: "10px 12px", fontSize: 13.5, fontWeight: 800 }}>
+        {menu ? "Fechar" : grupos.length ? "+ Adicionar outra aptidão" : "+ Escolher a aptidão"}
+      </button>
+      {menu && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+          {APTIDOES.filter((x) => !presentes.has(normalizarTexto(x))).map((apt) => (
+            <button type="button" key={apt} onClick={() => criar(apt)} style={{ cursor: "pointer", borderRadius: 999, padding: "7px 12px", fontSize: 13, fontWeight: 600, background: "#212226", color: "#E6E4DE", border: "1px solid #3A3B40" }}>{apt}</button>
+          ))}
+          <button type="button" onClick={() => { const t = window.prompt("Nome da aptidão:"); if (t && t.trim()) criar(t.trim()); }} style={{ cursor: "pointer", borderRadius: 999, padding: "7px 12px", fontSize: 13, fontWeight: 600, background: "none", color: "#B9BABF", border: "1px dashed #3A3B40" }}>✎ Outra…</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Janela do botão "Treino executado": 1) escolhe a pasta da programação  2) revisa/edita os exercícios  3) lança
+function ExecutarTreinoSheet({ w, programacoes, biblioteca, salvando, onFechar, onConfirmar }) {
+  const hojeChave = DIAS_SEMANA[(new Date().getDay() || 7) - 1];
+  const [pasta, setPasta] = useState(null);
+  const hojeISO = dataISOLocal(new Date());
+  const [dataExec, setDataExec] = useState(hojeISO);
+  const [modoData, setModoData] = useState("hoje"); // hoje | ontem | outro
+  const dtExec = parseDataLocal(dataExec) || new Date();
+  const dia = DIAS_SEMANA[(dtExec.getDay() || 7) - 1];
+  const escolherData = (modo) => {
+    setModoData(modo);
+    if (modo === "hoje") setDataExec(hojeISO);
+    else if (modo === "ontem") { const h = new Date(); setDataExec(dataISOLocal(new Date(h.getFullYear(), h.getMonth(), h.getDate() - 1))); }
+  };
+  const [itens, setItens] = useState([]);
+
+  const nomesPastas = [PASTA_CT];
+  programacoes.forEach((pr) => {
+    const n = pastaDe(pr);
+    if (!nomesPastas.some((x) => mesmaPasta(x, n))) nomesPastas.push(n);
+  });
+  nomesPastas.sort((a, b) => (a === PASTA_CT ? -1 : b === PASTA_CT ? 1 : a.localeCompare(b, "pt-BR")));
+
+  const mapaGlobal = construirMapaObjetivos(programacoes);
+  const mapaDaPasta = (nome) => ({
+    ...mapaGlobal,
+    ...construirMapaObjetivos(programacoes.filter((pr) => mesmaPasta(pastaDe(pr), nome))),
+  });
+
+  const escolherPasta = (nome) => {
+    setPasta(nome);
+    setItens(extrairExerciciosDoTreino(w, biblioteca, mapaDaPasta(nome)));
+  };
+  const criarPasta = () => {
+    const nome = (window.prompt("Nome da nova pasta (ex: Treino pessoal, Academia X, João):") || "").trim();
+    if (!nome) return;
+    escolherPasta(nomesPastas.find((n) => mesmaPasta(n, nome)) || nome);
+  };
+
+  const progSemana = pasta ? acharProgramacaoDaSemana(programacoes, pasta, dataExec) : null;
+  const diaProg = progSemana ? progSemana.dias.find((d) => d.dia === dia) : null;
+  const jaNoDia = new Set(diaProg ? exerciciosDoDia(diaProg).map((e) => limparNome(e.nome)) : []);
+  const jaRegistrado = !!diaProg && treinosDoDia(diaProg).some((t) => t.id === w.id);
+  const aLancar = itens.filter((it) => !jaNoDia.has(limparNome(it.nome)));
+  const mapa = pasta ? mapaDaPasta(pasta) : {};
+
+  const linhaPasta = {
+    width: "100%", display: "flex", alignItems: "center", gap: 12, textAlign: "left", cursor: "pointer",
+    background: "#1C1D20", border: "1px solid #2E2F34", borderLeft: "3px solid #E4DE00", borderRadius: 10,
+    padding: "12px 14px", marginBottom: 8,
+  };
+  const chipDia = (ativo) => ({
+    cursor: "pointer", borderRadius: 999, padding: "6px 11px", fontSize: 12, fontWeight: ativo ? 800 : 600,
+    background: ativo ? "#E4DE00" : "#1C1D20", color: ativo ? "#0A0A0A" : "#B9BABF", border: `1px solid ${ativo ? "#E4DE00" : "#3A3B40"}`,
+  });
+
+  return (
+    <Sheet title="Treino executado" onClose={onFechar}>
+      <div style={{ fontSize: 13, color: "#B9BABF", marginBottom: 14, lineHeight: 1.45 }}>
+        <b style={{ color: "#F1EFE9" }}>{w.nome || "Treino"}</b>{w.codigo ? ` · #${w.codigo}` : ""}
+      </div>
+
+      {!pasta ? (
+        <>
+          <div style={{ fontSize: 12.5, color: "#8E8F96", marginBottom: 10 }}>Em qual pasta da programação lançar este treino?</div>
+          {nomesPastas.map((nome) => (
+            <button key={nome} onClick={() => escolherPasta(nome)} style={linhaPasta}>
+              <Folder size={20} color="#E4DE00" />
+              <span style={{ flex: 1, fontFamily: "'Outfit', sans-serif", fontSize: 15, color: "#FFFFFF", letterSpacing: "0.03em", textTransform: "uppercase" }}>{nome}</span>
+              <ChevronRight size={16} color="#8E8F96" />
+            </button>
+          ))}
+          <button onClick={criarPasta} style={{ ...linhaPasta, borderLeft: "1px dashed #3A3B40", border: "1px dashed #3A3B40", justifyContent: "center", color: "#9A9A94", fontSize: 13.5, fontWeight: 600 }}>
+            <Plus size={16} /> Nova pasta
+          </button>
+        </>
+      ) : (
+        <>
+          <button onClick={() => setPasta(null)} style={{ background: "none", border: "none", color: "#E4DE00", fontSize: 13, fontWeight: 700, padding: 0, marginBottom: 10, display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
+            <ArrowLeft size={14} /> Trocar pasta
+          </button>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 12 }}>
+            <Folder size={18} color="#E4DE00" />
+            <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF", letterSpacing: "0.03em", textTransform: "uppercase" }}>{pasta}</span>
+          </div>
+
+          <div style={{ fontSize: 12, color: "#8E8F96", marginBottom: 6 }}>Quando foi executado?</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
+            {[["hoje", "Hoje"], ["ontem", "Ontem"], ["outro", "Outro dia"]].map(([id, rot]) => (
+              <button key={id} onClick={() => escolherData(id)} style={chipDia(modoData === id)}>{rot}</button>
+            ))}
+          </div>
+          {modoData === "outro" && (
+            <div style={{ marginBottom: 8 }}>
+              <TextInput type="date" value={dataExec} max={hojeISO} onChange={(e) => { if (e.target.value) setDataExec(e.target.value); }} style={estiloDataHora} />
+            </div>
+          )}
+          <div style={{ fontSize: 12.5, color: "#E4DE00", fontWeight: 700, marginBottom: 14 }}>
+            {NOMES_DIA[dia]} · {dataExec.slice(8, 10)}/{dataExec.slice(5, 7)}/{dataExec.slice(0, 4)} · semana {semanaDoAno(dtExec).semana}/{semanaDoAno(dtExec).total}
+          </div>
+
+          {jaRegistrado && (
+            <div style={{ fontSize: 12.5, color: "#FF8A3D", marginBottom: 12, lineHeight: 1.4 }}>
+              Este treino já foi lançado nesta pasta, neste dia. Para mudar, use "desfazer" no card do treino.
+            </div>
+          )}
+
+          <div style={{ fontSize: 12.5, color: "#B9BABF", marginBottom: 10, lineHeight: 1.45 }}>
+            Escolha a <b style={{ color: "#E4DE00" }}>aptidão desenvolvida</b> e, embaixo dela, os exercícios que a trabalharam. Os reconhecidos no treino já aparecem agrupados.
+          </div>
+          {itens.length === 0 && (
+            <div style={{ fontSize: 12.5, color: "#9A9A94", marginBottom: 8 }}>
+              Nenhum exercício da biblioteca foi reconhecido no texto. Escolha a aptidão abaixo e adicione os exercícios.
+            </div>
+          )}
+          <EditorPorAptidao itens={itens} setItens={setItens} biblioteca={biblioteca} objetivoDe={(nome) => mapa[limparNome(nome)] || ""} jaNoDia={jaNoDia} />
+
+          <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+            <GhostButton onClick={onFechar} style={{ flex: 1 }}>Cancelar</GhostButton>
+            <PrimaryButton onClick={() => onConfirmar({ pasta, dia, itens: aLancar, data: dataExec })} disabled={salvando || jaRegistrado} style={{ flex: 1.4 }}>
+              <Check size={16} /> {salvando ? "Lançando..." : aLancar.length > 0 ? `Lançar ${aLancar.length} exercício${aLancar.length > 1 ? "s" : ""}` : "Registrar treino"}
+            </PrimaryButton>
+          </div>
+        </>
+      )}
+    </Sheet>
+  );
+}
+
+function WorkoutForm({ inicial, onSalvar, onCancelar, legendas = {}, salvando, protocolos = [], biblioteca = [], sugestoesEx = [], onSugerirExercicios }) {
+  const [form, setForm] = useState(inicial || {
+    nome: "", data: new Date().toISOString().slice(0, 10), categoria: "", protocoloId: "", tags: "",
+    warmupGeral: "", warmupEspecifico: "", skill: "", blocos: [blocoVazio()],
+  });
+  const [textoColado, setTextoColado] = useState("");
+  const [revisarAberto, setRevisarAberto] = useState(false);
+  const [colarAberto, setColarAberto] = useState(false);
+  const [avisoDistribuicao, setAvisoDistribuicao] = useState("");
+
+  const distribuirAutomaticamente = () => {
+    if (!textoColado.trim()) return;
+    const resultado = interpretarTextoTreino(textoColado);
+    setForm((f) => ({
+      ...f,
+      warmupGeral: resultado.warmupGeral || f.warmupGeral,
+      warmupEspecifico: resultado.warmupEspecifico || f.warmupEspecifico,
+      skill: resultado.skill || f.skill,
+      blocos: resultado.blocos.length > 0 ? resultado.blocos : f.blocos,
+    }));
+    setAvisoDistribuicao("Preenchido! Revise os campos abaixo e ajuste manualmente o que precisar.");
+    setTimeout(() => setAvisoDistribuicao(""), 4000);
+  };
+
+  const atualizarBloco = (id, campo, valor) => setForm({
+    ...form,
+    blocos: form.blocos.map((b) => {
+      if (b.id !== id) return b;
+      const atualizado = { ...b, [campo]: valor };
+      if (campo === "resultado") atualizado.resultadoData = new Date().toISOString();
+      return atualizado;
+    }),
+  });
+  const addBloco = () => setForm({ ...form, blocos: [...form.blocos, blocoVazio()] });
+  const removerBloco = (id) => setForm({ ...form, blocos: form.blocos.filter((b) => b.id !== id) });
+
+  return (
+    <div>
+      <div style={{ marginBottom: 18 }}>
+        <button
+          onClick={() => setColarAberto(!colarAberto)}
+          style={{
+            width: "100%", background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 8, padding: "10px 12px",
+            display: "flex", alignItems: "center", justifyContent: "space-between", color: "#B9BABF", fontSize: 13, cursor: "pointer",
+          }}
+        >
+          <span style={{ display: "flex", alignItems: "center", gap: 7 }}>
+            <Sparkles size={14} color="#E4DE00" /> Colar treino e preencher automaticamente
+          </span>
+          {colarAberto ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+        </button>
+        {colarAberto && (
+          <div style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderTop: "none", borderRadius: "0 0 8px 8px", padding: 12 }}>
+            <div style={{ fontSize: 11.5, color: "#8E8F96", marginBottom: 8, lineHeight: 1.4 }}>
+              Cole o treino em texto. Reconheço "G-WARM UP", "E-WARM UP", "SKILL", "WORKOUT" (com formato e time cap tipo "15' AMRAP"), "Objetivo:" e "Requisitos:". Os campos abaixo continuam editáveis pra corrigir ou completar na mão.
+            </div>
+            <AutoTextArea
+              value={textoColado}
+              onChange={(e) => setTextoColado(e.target.value)}
+              placeholder={"Cole aqui o texto completo do treino..."}
+              style={{ minHeight: 140 }}
+            />
+            <PrimaryButton onClick={distribuirAutomaticamente} style={{ width: "100%", marginTop: 8 }}>
+              <Sparkles size={15} /> Distribuir nos campos
+            </PrimaryButton>
+            {avisoDistribuicao && (
+              <div style={{ fontSize: 12, color: "#4CAF6D", marginTop: 8 }}>{avisoDistribuicao}</div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <Field label="Nome do treino">
+        <TextInput value={form.nome} onChange={(e) => setForm({ ...form, nome: e.target.value })} placeholder="Ex: Treino de Terça" />
+      </Field>
+      <Field label="Data">
+        <TextInput type="date" value={form.data} onChange={(e) => setForm({ ...form, data: e.target.value })} />
+      </Field>
+      <Field label="Protocolo (opcional)">
+        <Select value={form.protocoloId || ""} onChange={(e) => setForm({ ...form, protocoloId: e.target.value })}>
+          <option value="">Nenhum protocolo</option>
+          {protocolos.map((pr) => <option key={pr.id} value={pr.id}>{pr.titulo || "Protocolo sem título"}</option>)}
+        </Select>
+      </Field>
+      <Field label="Tags / palavras-chave">
+        <TextInput value={form.tags || ""} onChange={(e) => setForm({ ...form, tags: e.target.value })} placeholder="Ex: força, superior, halteres (separe por vírgula)" />
+      </Field>
+
+      <Field label="G-WARM UP (geral)">
+        <TextoComSugestao biblioteca={biblioteca} onSugerir={onSugerirExercicios ? (nome) => onSugerirExercicios([nome]) : undefined} value={form.warmupGeral} onChange={(e) => setForm({ ...form, warmupGeral: e.target.value })} placeholder="Aquecimento geral..." />
+      </Field>
+      <Field label="E-WARM UP (específico)">
+        <TextoComSugestao biblioteca={biblioteca} onSugerir={onSugerirExercicios ? (nome) => onSugerirExercicios([nome]) : undefined} value={form.warmupEspecifico} onChange={(e) => setForm({ ...form, warmupEspecifico: e.target.value })} placeholder="Aquecimento específico do movimento..." />
+      </Field>
+      <Field label="Skill">
+        <TextoComSugestao biblioteca={biblioteca} onSugerir={onSugerirExercicios ? (nome) => onSugerirExercicios([nome]) : undefined} value={form.skill} onChange={(e) => setForm({ ...form, skill: e.target.value })} placeholder="Trabalho de habilidade/técnica..." />
+      </Field>
+
+      <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 14, color: "#F1EFE9", textTransform: "uppercase", margin: "18px 0 8px", letterSpacing: "0.04em" }}>
+        Blocos do treino
+      </div>
+
+      {form.blocos.map((b, i) => (
+        <div key={b.id} style={{ background: "#1C1D20", border: `1px solid ${corDoNivel(b.nivel)}55`, borderRadius: 10, padding: 12, marginBottom: 12 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
+            <span style={{ fontSize: 12, fontWeight: 700, color: "#9A9A94" }}>WORKOUT {i + 1}</span>
+            {form.blocos.length > 1 && <Trash2 size={14} color="#8E8F96" style={{ cursor: "pointer" }} onClick={() => removerBloco(b.id)} />}
+          </div>
+          <Field label="Título (opcional)">
+            <TextInput value={b.titulo} onChange={(e) => atualizarBloco(b.id, "titulo", e.target.value)} placeholder='Ex: "Metcon do dia"' />
+          </Field>
+          <div style={{ display: "flex", gap: 10 }}>
+            <Field label="Nível / cor">
+              <Select value={b.nivel} onChange={(e) => atualizarBloco(b.id, "nivel", e.target.value)}>
+                {NIVEIS.map((n) => <option key={n.nome} value={n.nome}>{n.nome}</option>)}
+              </Select>
+              {legendas[b.nivel] && <div style={{ fontSize: 11, color: "#8E8F96", marginTop: 5 }}>{legendas[b.nivel]}</div>}
+            </Field>
+            <Field label="Formato">
+              <Select
+                value={FORMATOS.includes(b.formato) ? b.formato : "Outro..."}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  atualizarBloco(b.id, "formato", v === "Outro..." ? "" : v);
+                }}
+              >
+                {FORMATOS.map((f) => <option key={f} value={f}>{f}</option>)}
+                <option value="Outro...">Outro...</option>
+              </Select>
+              {!FORMATOS.includes(b.formato) && (
+                <TextInput
+                  value={b.formato}
+                  onChange={(e) => atualizarBloco(b.id, "formato", e.target.value)}
+                  placeholder="Digite o formato (ex: CHIPPER)"
+                  style={{ marginTop: 6 }}
+                  autoFocus
+                />
+              )}
+            </Field>
+          </div>
+          <Field label="Time cap (opcional)">
+            <TextInput
+              value={b.timeCap || ""}
+              onChange={(e) => atualizarBloco(b.id, "timeCap", e.target.value)}
+              placeholder="Ex: 20' ou 12min"
+            />
+          </Field>
+          <Field label="Requisitos p/ esse workout">
+            <AutoTextArea value={b.requisitos} onChange={(e) => atualizarBloco(b.id, "requisitos", e.target.value)} placeholder="Pré-requisitos técnicos, peso mínimo, mobilidade..." />
+          </Field>
+          <Field label="Objetivos">
+            <AutoTextArea value={b.objetivos} onChange={(e) => atualizarBloco(b.id, "objetivos", e.target.value)} placeholder="O que esse bloco desenvolve..." />
+          </Field>
+          <Field label="Conteúdo (movimentos, reps, tempo)">
+            <TextoComSugestao biblioteca={biblioteca} onSugerir={onSugerirExercicios ? (nome) => onSugerirExercicios([nome]) : undefined} value={b.conteudo} onChange={(e) => atualizarBloco(b.id, "conteudo", e.target.value)} placeholder={"Ex: 21-15-9\nThrusters\nPull-ups"} style={{ minHeight: 160 }} />
+          </Field>
+          <Field label="Resultado (opcional)">
+            <AutoTextArea
+              value={b.resultado || ""}
+              onChange={(e) => atualizarBloco(b.id, "resultado", e.target.value)}
+              placeholder="Ex: Time cap ultrapassado aos 40'"
+              style={{ minHeight: 70 }}
+            />
+            {b.resultado && b.resultadoData && (
+              <div style={{ fontSize: 11, color: "#5f6066", marginTop: 5 }}>
+                Registrado automaticamente em {formatarDataHora(b.resultadoData)}
+              </div>
+            )}
+          </Field>
+        </div>
+      ))}
+
+      <GhostButton onClick={addBloco} style={{ width: "100%", marginBottom: 16 }}><Plus size={15} /> Adicionar workout / bloco</GhostButton>
+
+      {(() => {
+        const jaSugeridas = new Set(sugestoesEx.map((x) => x.chave)); // pendentes e ignoradas
+        const candidatos = biblioteca.length > 0 && onSugerirExercicios
+          ? candidatosForaDaBiblioteca([form.warmupGeral, form.warmupEspecifico, form.skill, ...form.blocos.map((b) => b.conteudo)], biblioteca, jaSugeridas)
+          : [];
+        return (
+          <>
+            {candidatos.length > 0 && (
+              <GhostButton onClick={() => setRevisarAberto(true)} style={{ width: "100%", marginBottom: 12, color: "#FF8A3D", borderColor: "rgba(255,138,61,0.5)" }}>
+                <AlertCircle size={15} /> {candidatos.length} exercício{candidatos.length > 1 ? "s" : ""} fora da biblioteca: revisar
+              </GhostButton>
+            )}
+            {revisarAberto && (
+              <ForaDaBibliotecaSheet candidatos={candidatos} onEnviar={onSugerirExercicios} onFechar={() => setRevisarAberto(false)} />
+            )}
+          </>
+        );
+      })()}
+
+      <div style={{ display: "flex", gap: 10 }}>
+        <GhostButton onClick={onCancelar} style={{ flex: 1 }}>Cancelar</GhostButton>
+        <PrimaryButton onClick={() => onSalvar(form)} disabled={salvando} style={{ flex: 1 }}>
+          <Save size={16} /> {salvando ? "Salvando..." : "Salvar treino"}
+        </PrimaryButton>
+      </div>
+    </div>
+  );
+}
+
+function WorkoutDetalhes({ w, legendas = {} }) {
+  const tags = (w.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
+  return (
+    <>
+      {(w.codigo || tags.length > 0) && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+          {w.codigo && <Badge>#{w.codigo}</Badge>}
+          {tags.map((t) => <Badge key={t}>{t}</Badge>)}
+        </div>
+      )}
+      {(w.criadoEm || w.atualizadoEm) && (
+        <div style={{ fontSize: 11, color: "#5f6066", marginTop: 6 }}>
+          {w.criadoEm && `Criado em ${formatarDataHora(w.criadoEm)}`}
+          {w.atualizadoEm && w.atualizadoEm !== w.criadoEm && ` · Editado em ${formatarDataHora(w.atualizadoEm)}`}
+        </div>
+      )}
+      {w.warmupGeral && (
+        <div style={{ marginTop: 14 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: "#E4DE00", marginBottom: 4, letterSpacing: "0.04em" }}>G — WARM UP</div>
+          <div style={{ fontSize: 14.5, lineHeight: 1.6, color: "#E6E4DE", whiteSpace: "pre-wrap" }}>{w.warmupGeral}</div>
+        </div>
+      )}
+      {w.warmupEspecifico && (
+        <div style={{ marginTop: 12 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: "#E4DE00", marginBottom: 4, letterSpacing: "0.04em" }}>E — WARM UP</div>
+          <div style={{ fontSize: 14.5, lineHeight: 1.6, color: "#E6E4DE", whiteSpace: "pre-wrap" }}>{w.warmupEspecifico}</div>
+        </div>
+      )}
+      {w.skill && (
+        <div style={{ marginTop: 12 }}>
+          <div style={{ fontSize: 12, fontWeight: 700, color: "#E4DE00", marginBottom: 4, letterSpacing: "0.04em" }}>SKILL</div>
+          <div style={{ fontSize: 14.5, lineHeight: 1.6, color: "#E6E4DE", whiteSpace: "pre-wrap" }}>{w.skill}</div>
+        </div>
+      )}
+      {w.blocos.map((b, i) => (
+        <div key={b.id} style={{ marginTop: 16, borderLeft: `3px solid ${corDoNivel(b.nivel)}`, paddingLeft: 12 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
+            <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 15, color: "#FFFFFF" }}>
+              Workout {i + 1} {b.titulo && `— ${b.titulo}`}
+            </span>
+            <PontoNivel nome={b.nivel} cor={corDoNivel(b.nivel)} />
+            <Badge>{b.formato}</Badge>
+            {b.timeCap && <Badge><Timer size={10} style={{ display: "inline", marginRight: 3, verticalAlign: -1 }} />Time cap {b.timeCap}</Badge>}
+          </div>
+          {legendas[b.nivel] && <div style={{ fontSize: 11.5, color: "#8C8D91", fontStyle: "italic", marginBottom: 6 }}>{legendas[b.nivel]}</div>}
+          {b.requisitos && <div style={{ fontSize: 12.5, color: "#B9BABF", marginBottom: 4 }}><span style={{ color: "#9A9A94", fontWeight: 600 }}>Requisitos: </span>{b.requisitos}</div>}
+          {b.objetivos && <div style={{ fontSize: 12.5, color: "#B9BABF", marginBottom: 4 }}><span style={{ color: "#9A9A94", fontWeight: 600 }}>Objetivos: </span>{b.objetivos}</div>}
+          {b.conteudo && <div style={{ fontSize: 15, lineHeight: 1.7, color: "#F4F2EC", whiteSpace: "pre-wrap", marginTop: 8, fontFamily: "'Inter', sans-serif" }}>{b.conteudo}</div>}
+          {b.resultado && (
+            <div style={{ marginTop: 10, background: "rgba(228,222,0,0.08)", border: "1px solid rgba(228,222,0,0.3)", borderRadius: 8, padding: "8px 10px" }}>
+              <div style={{ fontSize: 10.5, fontWeight: 700, color: "#E4DE00", textTransform: "uppercase", letterSpacing: "0.05em", marginBottom: 3 }}>Resultado</div>
+              <div style={{ fontSize: 13, color: "#F1EFE9", whiteSpace: "pre-wrap" }}>{b.resultado}</div>
+              {b.resultadoData && <div style={{ fontSize: 10.5, color: "#8C8D91", marginTop: 4 }}>{formatarDataHora(b.resultadoData)}</div>}
+            </div>
+          )}
+        </div>
+      ))}
+    </>
+  );
+}
+
+// Selo compacto: ícone + nome do protocolo do treino
+// Toque no nome de um protocolo (em treino ou programação) abre a descrição por cima da tela atual.
+// Ao tocar em "Voltar" (ou no X), a pessoa continua exatamente onde estava.
+const ProtocoloViewerContext = React.createContext(null);
+function ProtocoloViewerProvider({ children }) {
+  const [aberto, setAberto] = useState(null);
+  return (
+    <ProtocoloViewerContext.Provider value={setAberto}>
+      {children}
+      {aberto && <ProtocoloDetalhe p={aberto} onFechar={() => setAberto(null)} onVoltar={() => setAberto(null)} />}
+    </ProtocoloViewerContext.Provider>
+  );
+}
+
+function SeloProtocolo({ protocolo }) {
+  const abrir = useContext(ProtocoloViewerContext);
+  if (!protocolo) return null;
+  const conteudo = (
+    <>
+      {protocolo.icone && <IconeProtocolo id={protocolo.icone} size={18} />}
+      {protocolo.titulo || "Protocolo"}
+    </>
+  );
+  const base = { display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11.5, fontWeight: 700, color: "#E4DE00" };
+  if (!abrir) return <span style={base}>{conteudo}</span>;
+  return (
+    <button
+      onClick={(e) => { e.stopPropagation(); abrir(protocolo); }}
+      style={{ ...base, background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", textUnderlineOffset: 3 }}
+    >
+      {conteudo}
+    </button>
+  );
+}
+
+// Janela para inserir/editar um resultado: da turma num dia, ou de uma pessoa
+function ResultadoSheet({ w, inicial, salvando, onSalvar, onFechar }) {
+  const [tipo, setTipo] = useState(inicial ? inicial.tipo : "turma");
+  const [pessoa, setPessoa] = useState(inicial ? inicial.pessoa || "" : "");
+  const [data, setData] = useState(inicial ? inicial.data || "" : dataISOLocal(new Date()));
+  const [bloco, setBloco] = useState(inicial ? inicial.bloco || "" : "");
+  const [texto, setTexto] = useState(inicial ? inicial.texto || "" : "");
+  const [erro, setErro] = useState("");
+  const blocos = w.blocos || [];
+
+  const salvar = () => {
+    if (tipo === "pessoa" && !pessoa.trim()) { setErro("Digite o nome da pessoa."); return; }
+    if (!texto.trim()) { setErro("Escreva o resultado."); return; }
+    setErro("");
+    onSalvar({
+      id: inicial ? inicial.id : undefined,
+      criadoEm: inicial ? inicial.criadoEm : undefined,
+      tipo, pessoa: tipo === "pessoa" ? pessoa.trim() : "", data, bloco, texto: texto.trim(),
+    });
+  };
+
+  return (
+    <Sheet title={inicial ? "Editar resultado" : "Inserir resultado"} onClose={onFechar}>
+      <div style={{ fontSize: 12.5, color: "#B9BABF", marginBottom: 14 }}>
+        <b style={{ color: "#F1EFE9" }}>{w.nome || "Treino"}</b>{w.codigo ? ` · #${w.codigo}` : ""}
+      </div>
+      <Field label="Resultado de">
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <Chip ativo={tipo === "turma"} onClick={() => setTipo("turma")}>Turma no dia</Chip>
+          <Chip ativo={tipo === "pessoa"} onClick={() => setTipo("pessoa")}>Uma pessoa</Chip>
+        </div>
+      </Field>
+      {tipo === "pessoa" && (
+        <Field label="Nome">
+          <TextInput value={pessoa} onChange={(e) => setPessoa(e.target.value)} placeholder="Ex: Fulano" />
+        </Field>
+      )}
+      <Field label={tipo === "turma" ? "Dia da turma" : "Data (opcional)"}>
+        <TextInput type="date" value={data} onChange={(e) => setData(e.target.value)} />
+      </Field>
+      {blocos.length > 1 && (
+        <Field label="Workout">
+          <Select value={bloco} onChange={(e) => setBloco(e.target.value)}>
+            <option value="">Geral (treino todo)</option>
+            {blocos.map((b, i) => <option key={b.id} value={b.id}>Workout {i + 1}{b.titulo ? ` – ${b.titulo}` : ""}</option>)}
+          </Select>
+        </Field>
+      )}
+      <Field label="Resultado">
+        <AutoTextArea
+          value={texto}
+          onChange={(e) => setTexto(e.target.value)}
+          placeholder={`Uma linha por pessoa, por exemplo:\nAlex — 11'22"\nLívia — 15'25"\nFábio — TC`}
+          style={{ minHeight: 140 }}
+        />
+      </Field>
+      {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginBottom: 12 }}>{erro}</div>}
+      <div style={{ display: "flex", gap: 10 }}>
+        <GhostButton onClick={onFechar} style={{ flex: 1 }}>Cancelar</GhostButton>
+        <PrimaryButton onClick={salvar} disabled={salvando} style={{ flex: 1.4 }}>
+          <Save size={16} /> {salvando ? "Salvando..." : "Salvar resultado"}
+        </PrimaryButton>
+      </div>
+    </Sheet>
+  );
+}
+
+/* =================================================================
+   BUSCA DOS WORKOUTS · procura em TODOS os campos (nome, código, data, tags, protocolo, warm ups,
+   skill, cada bloco, objetivos, treino e resultados). Ignora acento e maiúscula, aceita várias
+   palavras (todas precisam aparecer), "frase exata" entre aspas, plural/singular, e ordena por relevância.
+================================================================= */
+const foldTxt = (s) => String(s ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const foldAlnum = (s) => foldTxt(s).replace(/[^a-z0-9]/g, " "); // mesmo tamanho do original (para achar o trecho)
+const colapsaEsp = (s) => s.replace(/ +/g, " ").trim();
+const MESES_LONGOS = ["janeiro", "fevereiro", "marco", "abril", "maio", "junho", "julho", "agosto", "setembro", "outubro", "novembro", "dezembro"];
+const INDICE_BUSCA = new Map();
+function indexarWorkout(w, protocolos) {
+  const prot = (protocolos || []).find((p) => p.id === w.protocoloId);
+  const chave = `${w.id}|${w.atualizadoEm || ""}|${prot ? prot.titulo : ""}|${(w.resultados || []).length}|${(w.blocos || []).length}`;
+  const cache = INDICE_BUSCA.get(w.id);
+  if (cache && cache.chave === chave) return cache.entradas;
+  const ent = [];
+  const add = (campo, peso, texto) => {
+    const t = String(texto ?? "").trim();
+    if (t) ent.push({ campo, peso, texto: t, n: colapsaEsp(foldAlnum(t)) });
+  };
+  add("Nome", 10, w.nome); add("Código", 9, w.codigo); add("Tags", 8, w.tags); add("Categoria", 6, w.categoria);
+  if (prot) add("Protocolo", 6, prot.titulo);
+  add("Skill", 5, w.skill); add("Warm up geral", 3, w.warmupGeral); add("Warm up específico", 3, w.warmupEspecifico);
+  if (w.data) {
+    const [y, m, d] = String(w.data).slice(0, 10).split("-");
+    add("Data", 4, `${w.data} ${d}/${m}/${y} ${Number(d)} de ${MESES_LONGOS[Number(m) - 1] || ""} de ${y} ${MESES_ABREV[Number(m) - 1] || ""}`);
+  }
+  const nomes = { titulo: ["título", 6], objetivos: ["objetivos", 5], conteudo: ["treino", 4], nivel: ["nível", 2] };
+  (w.blocos || []).forEach((b, i) => {
+    Object.entries(b || {}).forEach(([k, v]) => {
+      if (typeof v !== "string" || k === "id") return;
+      const [rot, peso] = nomes[k] || [k, 3];
+      add(`Bloco ${i + 1} · ${rot}`, peso, v);
+    });
+  });
+  (w.resultados || []).forEach((r) => {
+    const textos = Object.entries(r || {}).filter(([k, v]) => typeof v === "string" && v.length < 6000 && !/^id|Id$|criado|atualizado/.test(k) && !/^[0-9a-f-]{20,}$/i.test(v)).map(([, v]) => v);
+    add("Resultado", 3, textos.join(" · "));
+  });
+  INDICE_BUSCA.set(w.id, { chave, entradas: ent });
+  return ent;
+}
+function interpretarBusca(q) {
+  const frases = [];
+  const resto = String(q).replace(/"([^"]+)"/g, (_, f) => { const n = colapsaEsp(foldAlnum(f)); if (n) frases.push(n); return " "; });
+  const termos = colapsaEsp(foldAlnum(resto)).split(" ").filter(Boolean);
+  return [...frases, ...termos];
+}
+const variantesTermo = (t) => {
+  const v = [t];
+  if (t.length > 3 && t.endsWith("s")) v.push(t.slice(0, -1));
+  else if (t.length > 3) v.push(t + "s");
+  return v;
+};
+function melhorEntrada(ent, t) {
+  let melhor = 0, entrada = null;
+  const vs = variantesTermo(t);
+  for (const en of ent) {
+    let achou = false, inicio = false;
+    for (const v of vs) {
+      const pos = en.n.indexOf(v);
+      if (pos >= 0) { achou = true; if (pos === 0 || en.n[pos - 1] === " ") inicio = true; }
+    }
+    if (achou) { const s = en.peso + (inicio ? 2 : 0); if (s > melhor) { melhor = s; entrada = en; } }
+  }
+  return { pontos: melhor, entrada };
+}
+function buscarWorkouts(lista, protocolos, q) {
+  const termos = interpretarBusca(q);
+  if (!termos.length) return null;
+  const juntos = colapsaEsp(termos.join(" "));
+  const rodar = (exigirTodos) => lista.map((w) => {
+    const ent = indexarWorkout(w, protocolos);
+    let total = 0, achados = 0;
+    const trechos = [];
+    termos.forEach((t) => {
+      const { pontos, entrada } = melhorEntrada(ent, t);
+      if (pontos > 0) {
+        achados++; total += pontos;
+        if (entrada && entrada.campo !== "Nome" && entrada.campo !== "Código" && !trechos.some((x) => x.entrada === entrada)) trechos.push({ entrada });
+      }
+    });
+    if (exigirTodos ? achados < termos.length : achados === 0) return null;
+    const nome = ent.find((e) => e.campo === "Nome");
+    if (nome && nome.n.includes(juntos)) total += 8;
+    return { w, score: total, trechos: trechos.slice(0, 3) };
+  }).filter(Boolean).sort((x, y) => y.score - x.score || String(y.w.data).localeCompare(String(x.w.data)));
+  let itens = rodar(true);
+  let parcial = false;
+  if (itens.length === 0 && termos.length > 1) { itens = rodar(false); parcial = itens.length > 0; }
+  const palavras = [...new Set(termos.join(" ").split(" ").filter((p) => p.length >= 2))];
+  return { itens, parcial, palavras };
+}
+function destacarTexto(texto, palavras) {
+  const f = foldAlnum(texto);
+  let marcas = [];
+  palavras.forEach((p) => {
+    for (const v of variantesTermo(p)) {
+      let i = f.indexOf(v);
+      while (i >= 0) { marcas.push([i, i + v.length]); i = f.indexOf(v, i + v.length); }
+    }
+  });
+  marcas.sort((x, y) => x[0] - y[0]);
+  const fund = [];
+  marcas.forEach((m) => { const u = fund[fund.length - 1]; if (u && m[0] <= u[1]) u[1] = Math.max(u[1], m[1]); else fund.push([...m]); });
+  const nos = [];
+  let cur = 0;
+  fund.forEach(([ini, fim], k) => {
+    if (ini > cur) nos.push(texto.slice(cur, ini));
+    nos.push(<mark key={k} style={{ background: "rgba(228,222,0,0.28)", color: "#FFFFFF", borderRadius: 3, padding: "0 2px" }}>{texto.slice(ini, fim)}</mark>);
+    cur = fim;
+  });
+  if (cur < texto.length) nos.push(texto.slice(cur));
+  return nos;
+}
+function TrechosBusca({ trechos, palavras }) {
+  if (!trechos || !trechos.length) return null;
+  return (
+    <div style={{ background: "#1B1C20", border: "1px solid #2E2F35", borderRadius: 10, padding: "9px 12px", margin: "-4px 0 12px" }}>
+      {trechos.map(({ entrada }, i) => {
+        const f = foldAlnum(entrada.texto);
+        let pos = -1;
+        palavras.forEach((p) => { for (const v of variantesTermo(p)) { const k = f.indexOf(v); if (k >= 0 && (pos < 0 || k < pos)) pos = k; } });
+        const ini = Math.max(0, pos - 38), fim = Math.min(entrada.texto.length, pos + 90);
+        const recorte = entrada.texto.slice(ini, fim).replace(/\s+/g, " ");
+        return (
+          <div key={i} style={{ fontSize: 12.5, color: "#C9CAD0", lineHeight: 1.5, marginTop: i ? 6 : 0 }}>
+            <b style={{ color: "#E4DE00", fontSize: 11, letterSpacing: "0.05em" }}>{entrada.campo.toUpperCase()}</b>{" "}
+            {ini > 0 && "…"}{destacarTexto(recorte, palavras)}{fim < entrada.texto.length && "…"}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+const ACRONIMOS_TREINO = new Set(["abs", "ct", "amrap", "hiit", "emom", "mmii", "mmss", "mmi", "ktb", "wod", "rx", "hyrox", "amr"]);
+// Títulos digitados todo em MAIÚSCULAS ficam em formato de título (mais fácil de ler)
+function tituloLegivel(t) {
+  const s = String(t || "").trim();
+  if (!s || s !== s.toUpperCase()) return s;
+  const peq = new Set(["de", "da", "do", "das", "dos", "e", "a", "o", "p/", "com", "em", "para", "no", "na"]);
+  return s.toLowerCase().split(" ").map((p, i) => {
+    if (ACRONIMOS_TREINO.has(p) || (/^[ivxlcdm]+$/.test(p) && p.length <= 4 && p.length > 1)) return p.toUpperCase();
+    if (i > 0 && peq.has(p)) return p;
+    return p.charAt(0).toUpperCase() + p.slice(1);
+  }).join(" ");
+}
+const dataBonita = (d) => (/^\d{4}-\d{2}-\d{2}/.test(String(d || "")) ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : d);
+
+function WorkoutCard({ w, onEditar, onExcluir, onCompartilhar, onDuplicar, onExecutarHoje, onDesfazerExecucao, onFavoritar, onInserirResultado, onEditarResultado, onExcluirResultado, onCompartilharResultados, execucoes = [], expandido, onToggle, legendas, destaque, senha, protocolo }) {
+  const tags = (w.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
+  const corPrim = w.blocos && w.blocos[0] && w.blocos[0].nivel ? corDoNivel(w.blocos[0].nivel) : "#3A3B40";
+  return (
+    <div style={{
+      background: "#1F2024",
+      border: destaque ? "1px solid rgba(228,222,0,0.4)" : "1px solid #2E2F35",
+      borderLeft: `4px solid ${corPrim}`,
+      borderRadius: 14, marginBottom: 12, overflow: "hidden", boxShadow: "0 2px 10px rgba(0,0,0,0.25)",
+    }}>
+      {destaque && (
+        <div style={{
+          background: "rgba(228,222,0,0.09)", color: "#E4DE00", fontWeight: 700, fontSize: 10.5,
+          letterSpacing: "0.1em", textTransform: "uppercase", padding: "5px 16px",
+          display: "flex", alignItems: "center", gap: 5, borderBottom: "1px solid rgba(228,222,0,0.15)",
+        }}>
+          <Star size={11} fill="#E4DE00" color="#E4DE00" /> Destaque
+        </div>
+      )}
+      <div style={{ padding: "16px 16px", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }} onClick={onToggle}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 17, lineHeight: 1.25, color: "#FFFFFF" }}>{tituloLegivel(w.nome) || "Treino sem nome"}</div>
+          <div style={{ fontSize: 13, color: "#A9AAB1", marginTop: 6, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <span>{dataBonita(w.data)}</span>
+            {w.codigo && <Badge>#{w.codigo}</Badge>}
+            <SeloProtocolo protocolo={protocolo} />
+            <span style={{ display: "inline-flex", gap: 5, alignItems: "center" }}>
+              {w.blocos.map((b) => <PontoNivel key={b.id} nome={b.nivel} cor={corDoNivel(b.nivel)} />)}
+            </span>
+          </div>
+          {tags.length > 0 && <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>{tags.map((t) => <Badge key={t}>{t}</Badge>)}</div>}
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+          <button
+            onClick={(e) => { e.stopPropagation(); onFavoritar(w); }}
+            title={w.favorito ? "Tirar dos favoritos" : "Favoritar"}
+            style={{ background: "none", border: "none", padding: 4, cursor: "pointer", display: "flex" }}
+          >
+            <Star size={19} color={w.favorito ? "#E4DE00" : "#5f6066"} fill={w.favorito ? "#E4DE00" : "none"} />
+          </button>
+          {expandido ? <ChevronDown size={18} color="#8E8F96" /> : <ChevronRight size={18} color="#8E8F96" />}
+        </div>
+      </div>
+
+      {expandido && (
+        <div style={{ padding: "0 16px 16px", borderTop: "1px solid #2E2F34" }}>
+          <WorkoutDetalhes w={w} legendas={legendas} />
+          {(w.resultados || []).length > 0 && (
+            <div style={{ marginTop: 18 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 13, color: "#E4DE00", letterSpacing: "0.06em" }}>RESULTADOS</span>
+                <button
+                  onClick={() => onCompartilharResultados(w, null)}
+                  style={{ background: "none", border: "none", color: "#9A9A94", fontSize: 12, textDecoration: "underline", cursor: "pointer", padding: 0, display: "inline-flex", alignItems: "center", gap: 5 }}
+                >
+                  <Share2 size={12} /> compartilhar todos
+                </button>
+              </div>
+              {w.resultados.map((r) => {
+                const idxBloco = r.bloco ? (w.blocos || []).findIndex((b) => b.id === r.bloco) : -1;
+                return (
+                  <div key={r.id} style={{ background: "rgba(228,222,0,0.07)", border: "1px solid rgba(228,222,0,0.3)", borderRadius: 10, padding: "10px 12px", marginBottom: 8 }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 8 }}>
+                      <span style={{ fontSize: 11.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.05em", textTransform: "uppercase" }}>
+                        {rotuloResultado(r)}{idxBloco >= 0 ? ` · Workout ${idxBloco + 1}` : ""}
+                      </span>
+                      <span style={{ display: "flex", gap: 12, flexShrink: 0 }}>
+                        <Share2 size={15} color="#9A9A94" style={{ cursor: "pointer" }} onClick={() => onCompartilharResultados(w, r.id)} />
+                        <Pencil size={15} color="#9A9A94" style={{ cursor: "pointer" }} onClick={() => onEditarResultado(w, r)} />
+                        <Trash2 size={15} color="#9A9A94" style={{ cursor: "pointer" }} onClick={() => onExcluirResultado(w, r)} />
+                      </span>
+                    </div>
+                    <div style={{ marginTop: 6, fontSize: 14, color: "#F1EFE9", whiteSpace: "pre-wrap", lineHeight: 1.5 }}>{r.texto}</div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {execucoes.length > 0 && (
+            <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 5 }}>
+              {execucoes.map((ex, i) => (
+                <div key={i} style={{ fontSize: 12, color: "#4CAF6D", fontWeight: 700, display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                  <span>✓ Executado em {ex.data} · {ex.pasta}</span>
+                  <button
+                    onClick={() => onDesfazerExecucao(w, ex)}
+                    style={{ background: "none", border: "none", color: "#9A9A94", fontSize: 11.5, textDecoration: "underline", cursor: "pointer", padding: 0 }}
+                  >
+                    desfazer
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div style={{ display: "flex", gap: 10, marginTop: execucoes.length > 0 ? 10 : 18, flexWrap: "wrap" }}>
+            <PrimaryButton onClick={() => onExecutarHoje(w)} style={{ flex: "1 1 100%" }}><Check size={16} /> Treino executado hoje</PrimaryButton>
+            <GhostButton onClick={() => onInserirResultado(w)} style={{ flex: "1 1 100%", color: "#E4DE00", borderColor: "#E4DE00" }}><Plus size={15} /> Inserir resultado</GhostButton>
+            <GhostButton onClick={() => onCompartilharResultados(w, null)} style={{ flex: "1 1 100%" }}><Share2 size={14} /> Compartilhar resultados (só visualização)</GhostButton>
+            <GhostButton onClick={() => onCompartilhar(w)} style={{ flex: "1 1 40%" }}><Share2 size={14} /> Compartilhar treino</GhostButton>
+            <GhostButton onClick={() => onDuplicar(w)} style={{ flex: "1 1 40%" }}><Copy size={14} /> Duplicar</GhostButton>
+            <GhostButton onClick={() => onEditar(w)} style={{ flex: "1 1 40%" }}><Pencil size={14} /> Editar</GhostButton>
+            <GhostButton onClick={() => onExcluir(w.id)} style={{ flex: "1 1 40%" }}><Trash2 size={14} /> Excluir</GhostButton>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function LegendaNiveis({ legendas, setLegendas, senha }) {
+  const [aberto, setAberto] = useState(false);
+  const { pedir, Modal } = useSenhaGate(senha);
+  const salvar = async (nivel, texto) => {
+    setLegendas({ ...legendas, [nivel]: texto });
+    await salvarLegendaDb(nivel, texto);
+  };
+  const alternar = () => {
+    if (aberto) { setAberto(false); return; }
+    pedir(() => setAberto(true));
+  };
+  return (
+    <div style={{ marginBottom: 14 }}>
+      <button onClick={alternar} style={{
+        width: "100%", background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 8, padding: "10px 12px",
+        display: "flex", alignItems: "center", justifyContent: "space-between", color: "#B9BABF", fontSize: 13, cursor: "pointer",
+      }}>
+        <span style={{ display: "flex", alignItems: "center", gap: 7 }}><Target size={14} color="#E4DE00" /> Legenda dos níveis</span>
+        <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+          {!aberto && <Lock size={12} color="#8E8F96" />}
+          {aberto ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+        </span>
+      </button>
+      {aberto && (
+        <div style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderTop: "none", borderRadius: "0 0 8px 8px", padding: 12 }}>
+          {NIVEIS.map((n) => (
+            <div key={n.nome} style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 8 }}>
+              <div style={{ width: 78, flexShrink: 0 }}><Stamp nome={n.nome} cor={n.cor} size="sm" /></div>
+              <TextInput
+                value={legendas[n.nome] || ""}
+                onChange={(e) => setLegendas({ ...legendas, [n.nome]: e.target.value })}
+                onBlur={(e) => salvar(n.nome, e.target.value)}
+                placeholder="O que esse nível significa..."
+                style={{ fontSize: 12.5, padding: "7px 10px" }}
+              />
+            </div>
+          ))}
+        </div>
+      )}
+      {Modal}
+    </div>
+  );
+}
+
+function BannerDestaque({ banner, setBanner, senha }) {
+  const { pedir, Modal } = useSenhaGate(senha);
+  const [sheetAberto, setSheetAberto] = useState(false);
+  const [salvando, setSalvando] = useState(false);
+  const [opcoes, setOpcoes] = useState([]);
+  const [workoutDoBanner, setWorkoutDoBanner] = useState(null);
+  const [protocoloDoBanner, setProtocoloDoBanner] = useState(null);
+  const [form, setForm] = useState(banner || { tipo: "Treino do dia", workoutId: "", observacao: "", titulo: "", descricao: "" });
+
+  useEffect(() => {
+    (async () => {
+      if (banner && banner.workoutId && banner.tipo !== "Aviso") {
+        const w = await fetchWorkoutById(banner.workoutId);
+        setWorkoutDoBanner(w);
+        setProtocoloDoBanner(w && w.protocoloId ? await fetchProtocoloById(w.protocoloId) : null);
+      } else {
+        setWorkoutDoBanner(null);
+        setProtocoloDoBanner(null);
+      }
+    })();
+  }, [banner]);
+
+  const abrirEdicao = () => pedir(async () => {
+    setForm(banner || { tipo: "Treino do dia", workoutId: "", observacao: "", titulo: "", descricao: "" });
+    const rows = await fetchWorkoutOptions();
+    setOpcoes(rows);
+    setSheetAberto(true);
+  });
+
+  const salvar = async () => {
+    setSalvando(true);
+    await salvarBannerDb(form);
+    setBanner({ ...form });
+    setSalvando(false);
+    setSheetAberto(false);
+  };
+  const remover = async () => {
+    setSalvando(true);
+    await removerBannerDb();
+    setBanner(null);
+    setSalvando(false);
+    setSheetAberto(false);
+  };
+
+  const ehAviso = form.tipo === "Aviso";
+  const temConteudo = banner && (banner.tipo === "Aviso" ? banner.titulo : workoutDoBanner);
+
+  return (
+    <div style={{ marginBottom: 18 }}>
+      {temConteudo ? (
+        <div style={{ borderRadius: 14, overflow: "hidden", border: "1px solid #E4DE00", boxShadow: "0 2px 16px rgba(228,222,0,0.18)" }}>
+          {/* Parte de cima: cor sólida */}
+          <div style={{ background: "#E4DE00", color: "#0A0A0A", padding: "14px 16px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+              <span style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 11, fontWeight: 800, letterSpacing: "0.1em", textTransform: "uppercase" }}>
+                <Megaphone size={14} /> {banner.tipo || "Destaque"}
+              </span>
+              <Pencil size={17} color="#0A0A0A" style={{ cursor: "pointer", flexShrink: 0 }} onClick={abrirEdicao} />
+            </div>
+
+            {banner.tipo === "Aviso" ? (
+              <>
+                <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 24, marginTop: 8, textTransform: "uppercase", letterSpacing: "0.02em", lineHeight: 1.1 }}>
+                  {banner.titulo}
+                </div>
+                {banner.descricao && <div style={{ fontSize: 13.5, color: "#1F1F1F", marginTop: 6, lineHeight: 1.45, fontWeight: 500 }}>{banner.descricao}</div>}
+              </>
+            ) : workoutDoBanner ? (
+              <>
+                <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 26, marginTop: 8, textTransform: "uppercase", letterSpacing: "0.02em", lineHeight: 1.1 }}>
+                  {workoutDoBanner.nome || "Treino sem nome"}
+                </div>
+                <div style={{ fontSize: 12.5, fontWeight: 600, marginTop: 6, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                  <span>{workoutDoBanner.data}</span>
+                  {workoutDoBanner.codigo && (
+                    <span style={{ background: "rgba(10,10,10,0.14)", borderRadius: 6, padding: "2px 8px", fontFamily: "'JetBrains Mono', monospace", fontSize: 12 }}>
+                      #{workoutDoBanner.codigo}
+                    </span>
+                  )}
+                </div>
+                {banner.observacao && <div style={{ fontSize: 14, fontWeight: 800, marginTop: 8, lineHeight: 1.35 }}>{banner.observacao}</div>}
+              </>
+            ) : (
+              <div style={{ fontSize: 13, marginTop: 8, fontWeight: 600 }}>O treino desse destaque foi removido.</div>
+            )}
+          </div>
+
+          {/* Parte de baixo: resultados já visíveis, sem precisar abrir */}
+          {banner.tipo !== "Aviso" && workoutDoBanner && (
+            <div style={{ background: "#141414", padding: "12px 16px 14px" }}>
+              {protocoloDoBanner && <div style={{ marginBottom: 10 }}><SeloProtocolo protocolo={protocoloDoBanner} /></div>}
+              {workoutDoBanner.blocos.map((b, i) => (
+                <div key={b.id} style={{ marginBottom: 10, borderLeft: `3px solid ${corDoNivel(b.nivel)}`, paddingLeft: 10 }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 12.5, color: "#F1EFE9", textTransform: "uppercase", letterSpacing: "0.03em" }}>
+                      Workout {i + 1}{b.titulo ? ` — ${b.titulo}` : ""}
+                    </span>
+                    <PontoNivel nome={b.nivel} cor={corDoNivel(b.nivel)} />
+                  </div>
+                  {b.resultado ? (
+                    <div style={{ marginTop: 6, background: "rgba(228,222,0,0.10)", border: "1px solid rgba(228,222,0,0.35)", borderRadius: 8, padding: "8px 10px" }}>
+                      <div style={{ fontSize: 10.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.06em", textTransform: "uppercase", marginBottom: 3 }}>Resultado</div>
+                      <div style={{ fontSize: 13.5, color: "#F1EFE9", whiteSpace: "pre-wrap", lineHeight: 1.45 }}>{b.resultado}</div>
+                      {b.resultadoData && <div style={{ fontSize: 10.5, color: "#8C8D91", marginTop: 4 }}>{formatarDataHora(b.resultadoData)}</div>}
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: 12, color: "#9A9BA2", marginTop: 4 }}>Sem resultado registrado</div>
+                  )}
+                </div>
+              ))}
+              {(workoutDoBanner.resultados || []).map((r) => (
+                <div key={r.id} style={{ marginBottom: 10, background: "rgba(228,222,0,0.10)", border: "1px solid rgba(228,222,0,0.35)", borderRadius: 8, padding: "8px 10px" }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.06em", textTransform: "uppercase", marginBottom: 3 }}>{rotuloResultado(r)}</div>
+                  <div style={{ fontSize: 13.5, color: "#F1EFE9", whiteSpace: "pre-wrap", lineHeight: 1.45 }}>{r.texto}</div>
+                </div>
+              ))}
+              <a
+                href={buildShareUrl(workoutDoBanner.id)}
+                onClick={(e) => { e.preventDefault(); window.location.hash = `/w/${workoutDoBanner.id}`; }}
+                style={{ display: "inline-flex", alignItems: "center", gap: 5, marginTop: 2, color: "#E4DE00", fontSize: 12.5, fontWeight: 700, textDecoration: "none" }}
+              >
+                <LinkIcon size={13} /> Ver treino completo
+              </a>
+            </div>
+          )}
+        </div>
+      ) : (
+        <button
+          onClick={abrirEdicao}
+          style={{
+            width: "100%", background: "none", border: "1px dashed #3A3B40", borderRadius: 10, padding: "12px",
+            color: "#8E8F96", fontSize: 12.5, cursor: "pointer", display: "flex", alignItems: "center",
+            justifyContent: "center", gap: 6,
+          }}
+        >
+          <Plus size={14} /> Adicionar destaque na página inicial
+        </button>
+      )}
+
+      {Modal}
+
+      {sheetAberto && (
+        <Sheet title="Editar destaque" onClose={() => setSheetAberto(false)}>
+          <Field label="Tipo">
+            <Select value={form.tipo} onChange={(e) => setForm({ ...form, tipo: e.target.value })}>
+              <option>Treino do dia</option>
+              <option>Treino destaque</option>
+              <option>Aviso</option>
+            </Select>
+          </Field>
+
+          {ehAviso ? (
+            <>
+              <Field label="Título">
+                <TextInput value={form.titulo || ""} onChange={(e) => setForm({ ...form, titulo: e.target.value })} placeholder="Ex: Box fechada no feriado" />
+              </Field>
+              <Field label="Descrição">
+                <AutoTextArea value={form.descricao || ""} onChange={(e) => setForm({ ...form, descricao: e.target.value })} placeholder="Detalhes do aviso..." />
+              </Field>
+            </>
+          ) : (
+            <>
+              <Field label="Qual treino?">
+                <Select value={form.workoutId || ""} onChange={(e) => setForm({ ...form, workoutId: e.target.value })}>
+                  <option value="">Selecione um treino...</option>
+                  {opcoes.map((w) => (
+                    <option key={w.id} value={w.id}>{w.nome || "Treino sem nome"} — {w.data} {w.codigo && `(#${w.codigo})`}</option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label="Observação (opcional)">
+                <AutoTextArea value={form.observacao || ""} onChange={(e) => setForm({ ...form, observacao: e.target.value })} placeholder="Ex: bora treinar pesado hoje!" />
+              </Field>
+            </>
+          )}
+
+          <div style={{ display: "flex", gap: 10 }}>
+            {banner && (
+              <GhostButton onClick={remover} style={{ flex: 1 }}><Trash2 size={14} /> Remover</GhostButton>
+            )}
+            <PrimaryButton onClick={salvar} disabled={salvando || (!ehAviso && !form.workoutId)} style={{ flex: 1 }}>
+              <Save size={16} /> {salvando ? "Salvando..." : "Salvar destaque"}
+            </PrimaryButton>
+          </div>
+        </Sheet>
+      )}
+    </div>
+  );
+}
+
+function WorkoutsTab({ legendas, setLegendas, onToast, senha, bannerWorkoutId }) {
+  const [recentes, setRecentes] = useState([]);
+  const [carregandoRecentes, setCarregandoRecentes] = useState(true);
+  const [totalGeral, setTotalGeral] = useState(0);
+
+  const [modoTodos, setModoTodos] = useState(false);
+  const [workouts, setWorkouts] = useState([]);
+  const [carregando, setCarregando] = useState(true);
+  const [carregandoMais, setCarregandoMais] = useState(false);
+  const [total, setTotal] = useState(0);
+
+  const [busca, setBusca] = useState("");
+  const [buscando, setBuscando] = useState(false);
+  const [resultadosBusca, setResultadosBusca] = useState([]);
+  const buscaAtiva = busca.trim().length > 0;
+
+  const [sheetAberto, setSheetAberto] = useState(false);
+  const [editando, setEditando] = useState(null);
+  const [copiaInicial, setCopiaInicial] = useState(null); // treino duplicado, ainda não salvo
+  const [biblioteca, setBiblioteca] = useState([]); // para sugerir exercícios e reconhecer o treino executado
+  const [sugestoesEx, setSugestoesEx] = useState([]); // sugestões de exercícios a cadastrar (e ignoradas)
+  const [programacoesExec, setProgramacoesExec] = useState([]);
+  const [resultadoSheet, setResultadoSheet] = useState(null); // { w, edit } enquanto a janela de resultado está aberta
+  const [salvandoRes, setSalvandoRes] = useState(false);
+  const [execucao, setExecucao] = useState(null); // { w } enquanto a janela "Treino executado" está aberta
+  const [salvandoExec, setSalvandoExec] = useState(false);
+  const [salvandoTreino, setSalvandoTreino] = useState(false);
+  const [expandidoId, setExpandidoId] = useState(null);
+  const [protocolos, setProtocolos] = useState([]);
+  const [treinoDestaque, setTreinoDestaque] = useState(null);
+  const [soFavoritos, setSoFavoritos] = useState(false);
+  const [filtrosAbertos, setFiltrosAbertos] = useState(false);
+  const [filtroProtocolo, setFiltroProtocolo] = useState(""); // "" = todos | "__sem__" | id do protocolo
+  const [filtroNivelTreino, setFiltroNivelTreino] = useState("");
+  const [filtroStatus, setFiltroStatus] = useState(""); // "" | sem_resultado | com_resultado | nao_executado | executado
+  const [todosTreinos, setTodosTreinos] = useState([]);
+  const [todosCarregados, setTodosCarregados] = useState(false);
+  const [carregandoTodos, setCarregandoTodos] = useState(false);
+  const filtrosAtivos = !!(soFavoritos || filtroProtocolo || filtroNivelTreino || filtroStatus);
+  const [modoResultados, setModoResultados] = useState(false);
+  const [listaResultados, setListaResultados] = useState([]);
+  const [carregandoResultados, setCarregandoResultados] = useState(false);
+  const debounceRef = useRef(null);
+  const { pedir, Modal } = useSenhaGate(senha);
+
+  useEffect(() => { (async () => setProtocolos(await fetchProtocolos()))(); }, []);
+  useEffect(() => {
+    (async () => {
+      setBiblioteca(await fetchExercicios());
+      setProgramacoesExec(await fetchProgramacoes());
+      setSugestoesEx((await fetchSugestoesExercicios()) || []);
+    })();
+  }, []);
+
+  // Datas em que cada treino foi marcado como executado (vêm das programações)
+  const execucoesPorTreino = {};
+  programacoesExec.forEach((pr) => {
+    const ref = dataRefProgramacao(pr);
+    if (!ref) return;
+    const seg = parseDataLocal(segundaDe(dataISOLocal(ref)));
+    pr.dias.forEach((d) => treinosDoDia(d).forEach((t) => {
+      const dt = new Date(seg.getFullYear(), seg.getMonth(), seg.getDate() + Math.max(0, DIAS_SEMANA.indexOf(d.dia)));
+      (execucoesPorTreino[t.id] = execucoesPorTreino[t.id] || []).push({ data: formatarDiaMes(dt), pasta: pastaDe(pr), progId: pr.id, diaChave: d.dia });
+    }));
+  });
+
+  // Envia exercícios do treino que não estão na biblioteca para a lista "A cadastrar"
+  const sugerirExercicios = async (nomes) => {
+    const novos = nomes.map((n) => String(n).trim()).filter(Boolean);
+    if (novos.length === 0) return false;
+    const ok = await salvarSugestoesExercicios(novos.map((nome) => ({ nome, status: "pendente", origem: "treino" })));
+    if (!ok) { if (onToast) onToast("Não foi possível enviar: rode o SQL das sugestões (biblioteca_apelidos_sugestoes.sql)"); return false; }
+    setSugestoesEx((await fetchSugestoesExercicios()) || []);
+    if (onToast) onToast(`${novos.length} exercício${novos.length > 1 ? "s" : ""} enviado${novos.length > 1 ? "s" : ""} para "A cadastrar" na Biblioteca`);
+    return true;
+  };
+
+  // "Treino executado": abre a janela (escolhe a pasta, revisa os exercícios) e só então lança na programação
+  const abrirExecucao = (w) => pedir(async () => {
+    setProgramacoesExec(await fetchProgramacoes());
+    setExecucao({ w });
+  });
+  const confirmarExecucao = ({ pasta, dia, itens, data }) => pedir(async () => {
+    if (!execucao || salvandoExec) return;
+    const w = execucao.w;
+    setSalvandoExec(true);
+    const lista = await fetchProgramacoes();
+    const prog = acharProgramacaoDaSemana(lista, pasta, data);
+    const base = prog || { nome: "", destaque: false, descricao: "", semanaInicio: segundaDe(data), pasta: mesmaPasta(pasta, PASTA_CT) ? "" : pasta, dias: diasVazios() };
+    const diaAtual = base.dias.find((d) => d.dia === dia) || { dia, exercicios: [] };
+    if (treinosDoDia(diaAtual).some((t) => t.id === w.id)) {
+      setSalvandoExec(false);
+      if (onToast) onToast("Este treino já foi lançado nesse dia");
+      return;
+    }
+    const existentes = new Set(exerciciosDoDia(diaAtual).map((e) => limparNome(e.nome)));
+    const novos = [];
+    itens.forEach((it) => {
+      const k = limparNome(it.nome);
+      if (!k || existentes.has(k)) return;
+      existentes.add(k);
+      novos.push({ nome: it.nome, objetivo: it.objetivo || "" });
+    });
+    const dias = base.dias.map((d) => (d.dia !== dia ? d : {
+      ...d,
+      exercicios: [...exerciciosDoDia(d), ...novos],
+      treinos: [...treinosDoDia(d), { id: w.id, codigo: w.codigo, nome: w.nome, adicionados: novos.map((n) => n.nome) }],
+    }));
+    const salvo = prog ? await atualizarProgramacaoDb(prog.id, { ...prog, dias }) : await inserirProgramacaoDb({ ...base, dias });
+    setSalvandoExec(false);
+    if (!salvo) { if (onToast) onToast("Não foi possível registrar o treino"); return; }
+    setExecucao(null);
+    setProgramacoesExec(await fetchProgramacoes());
+    if (onToast) {
+      if (!mesmaPasta(pasta, PASTA_CT) && !prog && !salvo.pasta) onToast("Lançado, mas a pasta não foi salva: rode o SQL das pastas (programacao_pastas.sql)");
+      else onToast(`Lançado em ${pasta}: ${novos.length} exercício${novos.length === 1 ? "" : "s"} (${NOMES_DIA[dia]}).`);
+    }
+  });
+  // Desfazer: tira o registro do treino e os exercícios que ele lançou naquele dia
+  const desfazerExecucao = (w, ex) => pedir(async () => {
+    if (!window.confirm(`Desfazer o registro deste treino em ${ex.data} (${ex.pasta})? Os exercícios que ele lançou nesse dia serão removidos.`)) return;
+    const lista = await fetchProgramacoes();
+    const prog = lista.find((pr) => pr.id === ex.progId);
+    if (!prog) { setProgramacoesExec(lista); return; }
+    const dias = prog.dias.map((d) => {
+      if (d.dia !== ex.diaChave) return d;
+      const reg = treinosDoDia(d).find((t) => t.id === w.id);
+      const remover = new Set(((reg && reg.adicionados) || []).map(limparNome));
+      return {
+        ...d,
+        exercicios: exerciciosDoDia(d).filter((e) => !remover.has(limparNome(e.nome))),
+        treinos: treinosDoDia(d).filter((t) => t.id !== w.id),
+      };
+    });
+    const ok = await atualizarProgramacaoDb(prog.id, { ...prog, dias });
+    setProgramacoesExec(await fetchProgramacoes());
+    if (onToast) onToast(ok ? "Registro desfeito" : "Não foi possível desfazer");
+  });
+
+  // O treino em destaque fica sempre no topo da lista, mesmo que seja antigo,
+  // e pode ser aberto (com resultados) por qualquer pessoa, sem senha.
+  const carregarDestaque = useCallback(async () => {
+    if (!bannerWorkoutId) { setTreinoDestaque(null); return; }
+    setTreinoDestaque(await fetchWorkoutById(bannerWorkoutId));
+  }, [bannerWorkoutId]);
+  useEffect(() => { carregarDestaque(); }, [carregarDestaque]);
+
+  // Botão "Resultados" (pede senha): lista todos os treinos que têm resultado registrado
+  const carregarResultados = async () => {
+    setCarregandoResultados(true);
+    setListaResultados(await fetchWorkoutsComResultado());
+    setCarregandoResultados(false);
+  };
+  // Filtros (favoritos, protocolo, nível, situação): carregam todos os treinos uma vez e filtram no aparelho
+  const carregarTodos = async () => {
+    setCarregandoTodos(true);
+    setTodosTreinos(await fetchTodosWorkouts());
+    setTodosCarregados(true);
+    setCarregandoTodos(false);
+  };
+  useEffect(() => { if ((filtrosAtivos || buscaAtiva) && !todosCarregados) carregarTodos(); }, [filtrosAtivos, buscaAtiva, todosCarregados]);
+  const limparFiltros = () => { setSoFavoritos(false); setFiltroProtocolo(""); setFiltroNivelTreino(""); setFiltroStatus(""); };
+  const mudar = (fn) => { setModoResultados(false); setExpandidoId(null); fn(); };
+
+  const atualizarLocal = (id, patch) => {
+    const mapa = (lista) => lista.map((x) => (x.id === id ? { ...x, ...patch } : x));
+    setRecentes(mapa); setWorkouts(mapa); setResultadosBusca(mapa); setListaResultados(mapa); setTodosTreinos(mapa);
+    setTreinoDestaque((prev) => (prev && prev.id === id ? { ...prev, ...patch } : prev));
+  };
+  // Resultados da turma / de uma pessoa
+  const abrirResultado = (w, edit = null) => pedir(() => setResultadoSheet({ w, edit }));
+  const gravarResultados = async (w, lista, msgOk) => {
+    const ok = await salvarResultadosDb(w.id, lista);
+    if (!ok) { if (onToast) onToast("Não foi possível salvar: rode o SQL dos resultados (workouts_resultados.sql)"); return false; }
+    atualizarLocal(w.id, { resultados: lista });
+    if (onToast && msgOk) onToast(msgOk);
+    return true;
+  };
+  const salvarResultado = async (entrada) => {
+    if (salvandoRes || !resultadoSheet) return;
+    setSalvandoRes(true);
+    const w = resultadoSheet.w;
+    const fresco = await fetchWorkoutById(w.id); // versão mais recente do treino
+    const base = (fresco && fresco.resultados) || [];
+    const item = { ...entrada, id: entrada.id || uid(), criadoEm: entrada.criadoEm || new Date().toISOString() };
+    const lista = entrada.id ? base.map((r) => (r.id === entrada.id ? item : r)) : [...base, item];
+    const ok = await gravarResultados(w, lista, entrada.id ? "Resultado atualizado" : "Resultado salvo");
+    setSalvandoRes(false);
+    if (ok) setResultadoSheet(null);
+  };
+  const excluirResultado = (w, r) => pedir(async () => {
+    if (!window.confirm(`Excluir "${rotuloResultado(r)}"?`)) return;
+    const fresco = await fetchWorkoutById(w.id);
+    const lista = ((fresco && fresco.resultados) || []).filter((x) => x.id !== r.id);
+    await gravarResultados(w, lista, "Resultado excluído");
+  });
+  const compartilharResultados = async (w, resId) => {
+    const ok = await copyToClipboard(buildShareUrlResultados(w.id, resId));
+    if (onToast) onToast(ok ? "Link de resultados copiado (só visualização)" : "Não foi possível copiar");
+  };
+
+  const favoritar = (w) => pedir(async () => {
+    const novo = !w.favorito;
+    const ok = await definirFavoritoDb(w.id, novo);
+    if (!ok) { if (onToast) onToast("Não foi possível favoritar: rode o SQL dos favoritos (workouts_favorito.sql)"); return; }
+    atualizarLocal(w.id, { favorito: novo });
+  });
+
+  const abrirResultados = () => pedir(async () => {
+    limparFiltros();
+    setModoResultados(true);
+    setExpandidoId(null);
+    await carregarResultados();
+  });
+  const fecharResultados = () => { setModoResultados(false); setExpandidoId(null); };
+
+  const carregarRecentes = useCallback(async () => {
+    setCarregandoRecentes(true);
+    const { rows, total: t } = await fetchWorkoutsRecentes(6);
+    setRecentes(rows);
+    setTotalGeral(t);
+    setCarregandoRecentes(false);
+  }, []);
+
+  useEffect(() => { carregarRecentes(); }, [carregarRecentes]);
+
+  const carregarPrimeiraPagina = useCallback(async () => {
+    setCarregando(true);
+    const { rows, total: t } = await fetchWorkoutsPage(0);
+    setWorkouts(rows);
+    setTotal(t);
+    setCarregando(false);
+  }, []);
+
+  // A busca roda sempre, independente do modo, direto no banco, e não pede senha.
+  useEffect(() => {
+    clearTimeout(debounceRef.current);
+    if (!busca.trim()) { setResultadosBusca([]); setBuscando(false); return; }
+    setBuscando(true);
+    debounceRef.current = setTimeout(async () => {
+      const rows = await searchWorkoutsDb(busca.trim());
+      setResultadosBusca(rows);
+      setBuscando(false);
+    }, 350);
+    return () => clearTimeout(debounceRef.current);
+  }, [busca]);
+
+  const carregarMais = async () => {
+    setCarregandoMais(true);
+    const { rows } = await fetchWorkoutsPage(workouts.length);
+    setWorkouts((prev) => [...prev, ...rows]);
+    setCarregandoMais(false);
+  };
+
+  const abrirNovoTreino = () => pedir(() => { setEditando(null); setCopiaInicial(null); setSheetAberto(true); });
+  const abrirEdicaoTreino = (w) => pedir(() => { setEditando(w.id); setCopiaInicial(null); setSheetAberto(true); });
+  const fecharSheetTreino = () => { setSheetAberto(false); setEditando(null); setCopiaInicial(null); };
+  // Duplicar: abre o formulário já preenchido com o conteúdo do treino (sem resultados, data de hoje).
+  // Só é gravado como treino novo (com código novo) quando você tocar em Salvar.
+  const duplicarTreino = (w) => pedir(() => {
+    setEditando(null);
+    setCopiaInicial({
+      nome: `${w.nome || "Treino"} (cópia)`,
+      data: dataISOLocal(new Date()),
+      categoria: w.categoria || "",
+      protocoloId: w.protocoloId || "",
+      tags: w.tags || "",
+      warmupGeral: w.warmupGeral || "",
+      warmupEspecifico: w.warmupEspecifico || "",
+      skill: w.skill || "",
+      blocos: (w.blocos || []).map((b) => ({ ...b, id: uid(), resultado: "", resultadoData: null })),
+    });
+    setSheetAberto(true);
+  });
+  const abrirTodos = () => pedir(() => { setModoTodos(true); carregarPrimeiraPagina(); });
+  const voltarRecentes = () => setModoTodos(false);
+
+  const recarregarTudo = async () => {
+    await carregarRecentes();
+    await carregarDestaque();
+    if (modoResultados) await carregarResultados();
+    if (todosCarregados) await carregarTodos();
+    if (modoTodos) await carregarPrimeiraPagina();
+    if (busca.trim()) {
+      const rows = await searchWorkoutsDb(busca.trim());
+      setResultadosBusca(rows);
+    }
+  };
+
+  const salvar = async (form) => {
+    if (salvandoTreino) return;
+    setSalvandoTreino(true);
+    if (editando) {
+      await atualizarWorkoutDb(editando, form);
+    } else {
+      await inserirWorkoutDb(form);
+    }
+    setSalvandoTreino(false);
+    fecharSheetTreino();
+    await recarregarTudo();
+  };
+
+  const excluir = (id) => pedir(async () => {
+    await excluirWorkoutDb(id);
+    setWorkouts((prev) => prev.filter((w) => w.id !== id));
+    setTreinoDestaque((prev) => (prev && prev.id === id ? null : prev));
+    setRecentes((prev) => prev.filter((w) => w.id !== id));
+    setResultadosBusca((prev) => prev.filter((w) => w.id !== id));
+    setListaResultados((prev) => prev.filter((w) => w.id !== id));
+    setTodosTreinos((prev) => prev.filter((w) => w.id !== id));
+    setTotalGeral((prev) => Math.max(0, prev - 1));
+  });
+
+  const compartilhar = async (w) => {
+    const ok = await copyToClipboard(buildShareUrl(w.id));
+    onToast(ok ? "Link do treino copiado!" : "Não consegui copiar o link");
+  };
+
+  const termoRes = busca.trim().toLowerCase();
+  const buscaRes = termoRes ? buscarWorkouts(listaResultados, protocolos, busca) : null;
+  const resultadosFiltrados = buscaRes ? buscaRes.itens.map((x) => x.w) : listaResultados;
+  // Busca local em todos os campos (assim que todos os treinos estiverem carregados)
+  const buscaLocal = buscaAtiva && todosCarregados ? buscarWorkouts(todosTreinos, protocolos, busca) : null;
+  const idsBusca = buscaLocal ? new Set(buscaLocal.itens.map((x) => x.w.id)) : null;
+  const trechosPorId = {};
+  if (buscaLocal) buscaLocal.itens.forEach((x) => { trechosPorId[x.w.id] = x.trechos; });
+  // Filtros combinados (todos juntos) + busca de texto, feitos no aparelho
+  const temResultado = temResultadoTreino;
+  const foiExecutado = (w) => (execucoesPorTreino[w.id] || []).length > 0;
+  const passaFiltros = (w) => {
+    if (soFavoritos && !w.favorito) return false;
+    if (filtroProtocolo === "__sem__" && w.protocoloId) return false;
+    if (filtroProtocolo && filtroProtocolo !== "__sem__" && w.protocoloId !== filtroProtocolo) return false;
+    if (filtroNivelTreino && !(w.blocos || []).some((b) => b.nivel === filtroNivelTreino)) return false;
+    if (filtroStatus === "sem_resultado" && temResultado(w)) return false;
+    if (filtroStatus === "com_resultado" && !temResultado(w)) return false;
+    if (filtroStatus === "nao_executado" && foiExecutado(w)) return false;
+    if (filtroStatus === "executado" && !foiExecutado(w)) return false;
+    if (idsBusca && !idsBusca.has(w.id)) return false;
+    return true;
+  };
+  let filtradosLocal = todosTreinos.filter(passaFiltros);
+  if (buscaLocal) {
+    const ordem = new Map(buscaLocal.itens.map((x, i) => [x.w.id, i]));
+    filtradosLocal = [...filtradosLocal].sort((x, y) => ordem.get(x.id) - ordem.get(y.id));
+  }
+  const listaBase = modoResultados ? resultadosFiltrados : ((filtrosAtivos || buscaLocal) ? filtradosLocal : (buscaAtiva ? resultadosBusca : (modoTodos ? workouts : recentes)));
+  const listaExibida = !modoResultados && !filtrosAtivos && !buscaAtiva && treinoDestaque
+    ? [treinoDestaque, ...listaBase.filter((x) => x.id !== treinoDestaque.id)]
+    : listaBase;
+  const carregandoLista = modoResultados ? carregandoResultados : (filtrosAtivos ? (carregandoTodos || !todosCarregados) : (buscaAtiva ? false : (modoTodos ? carregando : carregandoRecentes)));
+  const treinoEmEdicao = [...recentes, ...workouts, ...resultadosBusca, ...todosTreinos, ...listaResultados, ...(treinoDestaque ? [treinoDestaque] : [])].find((w) => w.id === editando);
+
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+        <div style={{ fontSize: 12, color: "#8E8F96", display: "flex", alignItems: "center", gap: 5 }}>
+          <Users size={13} /> Visível para todos {totalGeral > 0 && `· ${totalGeral} treinos`}
+        </div>
+        <PrimaryButton onClick={abrirNovoTreino}><Plus size={15} /> Novo treino</PrimaryButton>
+      </div>
+      <div style={{ height: 12 }} />
+
+      <LegendaNiveis legendas={legendas} setLegendas={setLegendas} senha={senha} />
+
+      <button
+        onClick={modoResultados ? fecharResultados : abrirResultados}
+        style={{
+          width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", cursor: "pointer",
+          background: modoResultados ? "#E4DE00" : "#1C1D20", color: modoResultados ? "#0A0A0A" : "#F1EFE9",
+          border: `1px solid ${modoResultados ? "#E4DE00" : "#2E2F34"}`, borderRadius: 10, padding: "12px 14px",
+          marginBottom: 12, fontSize: 14, fontWeight: 700,
+        }}
+      >
+        <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
+          <Check size={18} color={modoResultados ? "#0A0A0A" : "#E4DE00"} /> Resultados
+        </span>
+        {modoResultados ? <X size={16} /> : <Lock size={14} color="#8E8F96" />}
+      </button>
+
+      <div style={{ position: "relative", marginBottom: 14 }}>
+        <Search size={15} style={{ position: "absolute", left: 10, top: 12, color: "#8E8F96" }} />
+        <TextInput
+          placeholder="Buscar em tudo: nome, exercício, bloco, tag, resultado..."
+          value={busca}
+          onChange={(e) => setBusca(e.target.value)}
+          style={{ paddingLeft: 32 }}
+        />
+      </div>
+
+      {/* Favoritos + filtros */}
+      <div style={{ display: "flex", gap: 8, marginBottom: 10, alignItems: "center", flexWrap: "wrap" }}>
+        <button
+          onClick={() => mudar(() => setSoFavoritos(!soFavoritos))}
+          style={{
+            display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", borderRadius: 999, padding: "7px 13px", fontSize: 12.5, fontWeight: 700,
+            background: soFavoritos ? "#E4DE00" : "#1C1D20", color: soFavoritos ? "#0A0A0A" : "#B9BABF", border: `1px solid ${soFavoritos ? "#E4DE00" : "#3A3B40"}`,
+          }}
+        >
+          <Star size={13} fill={soFavoritos ? "#0A0A0A" : "none"} /> Favoritos
+        </button>
+        <button
+          onClick={() => setFiltrosAbertos(!filtrosAbertos)}
+          style={{
+            display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", borderRadius: 999, padding: "7px 13px", fontSize: 12.5, fontWeight: 700,
+            background: "#1C1D20", color: (filtroProtocolo || filtroNivelTreino || filtroStatus) ? "#E4DE00" : "#B9BABF",
+            border: `1px solid ${(filtroProtocolo || filtroNivelTreino || filtroStatus) ? "#E4DE00" : "#3A3B40"}`,
+          }}
+        >
+          <SlidersHorizontal size={13} /> Filtros
+          {[filtroProtocolo, filtroNivelTreino, filtroStatus].filter(Boolean).length > 0 && ` (${[filtroProtocolo, filtroNivelTreino, filtroStatus].filter(Boolean).length})`}
+        </button>
+        {filtrosAtivos && (
+          <button onClick={limparFiltros} style={{ background: "none", border: "none", color: "#9A9A94", fontSize: 12, textDecoration: "underline", cursor: "pointer", padding: 0 }}>
+            limpar
+          </button>
+        )}
+      </div>
+      {filtrosAbertos && (
+        <div style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 10, padding: 12, marginBottom: 12 }}>
+          <div style={{ fontSize: 11.5, color: "#8E8F96", marginBottom: 6, fontWeight: 600 }}>PROTOCOLO</div>
+          <Select value={filtroProtocolo} onChange={(e) => mudar(() => setFiltroProtocolo(e.target.value))}>
+            <option value="">Todos os protocolos</option>
+            {protocolos.map((pr) => <option key={pr.id} value={pr.id}>{pr.titulo || "Protocolo sem título"}</option>)}
+            <option value="__sem__">Sem protocolo</option>
+          </Select>
+
+          <div style={{ fontSize: 11.5, color: "#8E8F96", margin: "12px 0 6px", fontWeight: 600 }}>NÍVEL</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {NIVEIS.map((n) => {
+              const ativo = filtroNivelTreino === n.nome;
+              return (
+                <button
+                  key={n.nome}
+                  onClick={() => mudar(() => setFiltroNivelTreino(ativo ? "" : n.nome))}
+                  style={{
+                    display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", borderRadius: 999, padding: "6px 11px", fontSize: 12, fontWeight: ativo ? 800 : 600,
+                    background: ativo ? "#26272B" : "#1C1D20", color: ativo ? "#FFFFFF" : "#B9BABF", border: `1px solid ${ativo ? n.cor : "#3A3B40"}`,
+                  }}
+                >
+                  <PontoNivel nome={n.nome} cor={n.cor} size={10} /> {n.nome}
+                </button>
+              );
+            })}
+          </div>
+
+          <div style={{ fontSize: 11.5, color: "#8E8F96", margin: "12px 0 6px", fontWeight: 600 }}>SITUAÇÃO</div>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {[["sem_resultado", "Sem resultado"], ["com_resultado", "Com resultado"], ["nao_executado", "Não executados"], ["executado", "Executados"]].map(([id, rotulo]) => {
+              const ativo = filtroStatus === id;
+              return (
+                <button
+                  key={id}
+                  onClick={() => mudar(() => setFiltroStatus(ativo ? "" : id))}
+                  style={{
+                    cursor: "pointer", borderRadius: 999, padding: "6px 12px", fontSize: 12, fontWeight: ativo ? 800 : 600,
+                    background: ativo ? "#E4DE00" : "#1C1D20", color: ativo ? "#0A0A0A" : "#B9BABF", border: `1px solid ${ativo ? "#E4DE00" : "#3A3B40"}`,
+                  }}
+                >
+                  {rotulo}
+                </button>
+              );
+            })}
+          </div>
+          <div style={{ fontSize: 11, color: "#5f6066", marginTop: 10, lineHeight: 1.4 }}>
+            "Executados" considera os treinos marcados com o botão "Treino executado".
+          </div>
+        </div>
+      )}
+
+      {filtrosAtivos && !modoResultados && !carregandoLista && (
+        <div style={{ fontSize: 11.5, color: "#E4DE00", marginBottom: 12, fontWeight: 600 }}>
+          {filtradosLocal.length} treino{filtradosLocal.length === 1 ? "" : "s"} encontrado{filtradosLocal.length === 1 ? "" : "s"}
+        </div>
+      )}
+
+      {!modoResultados && !filtrosAtivos && !buscaAtiva && modoTodos && (
+        <GhostButton onClick={voltarRecentes} style={{ marginBottom: 14 }}>
+          <ArrowLeft size={14} /> Voltar aos recentes
+        </GhostButton>
+      )}
+
+      {modoResultados && !carregandoResultados && (
+        <div style={{ fontSize: 11.5, color: "#E4DE00", marginBottom: 12, fontWeight: 600 }}>
+          {resultadosFiltrados.length} treino(s) com resultado{buscaAtiva ? ` para "${busca.trim()}"` : ""}
+        </div>
+      )}
+
+      {!modoResultados && !filtrosAtivos && !buscaAtiva && !modoTodos && (
+        <div style={{ fontSize: 11.5, color: "#5f6066", marginBottom: 12 }}>
+          Mostrando os {Math.min(6, totalGeral)} treinos mais recentes
+        </div>
+      )}
+
+      {!modoResultados && buscaAtiva && (
+        <div style={{ fontSize: 12, color: "#9A9BA2", marginBottom: 12, lineHeight: 1.5 }}>
+          {buscaLocal
+            ? <><b style={{ color: "#F1EFE9" }}>{listaBase.length}</b> treino(s) com "{busca.trim()}"{buscaLocal.parcial ? " · nenhum tem todas as palavras, mostrando os que têm ao menos uma" : ""}</>
+            : (buscando || !todosCarregados) ? "Buscando em todos os campos..." : `${resultadosBusca.length} resultado(s) para "${busca.trim()}"`}
+          {buscaLocal && !buscaLocal.parcial && busca.trim().includes(" ") && <div style={{ color: "#6F7076", fontSize: 11 }}>Várias palavras: todas precisam aparecer. Use "aspas" para uma frase exata.</div>}
+        </div>
+      )}
+
+      {carregandoLista ? (
+        <Spinner label="Carregando treinos..." />
+      ) : (
+        <>
+          {listaExibida.length === 0 && (
+            <EmptyState text={modoResultados ? "Nenhum treino com resultado registrado." : filtrosAtivos ? "Nenhum treino com esses filtros." : buscaAtiva ? "Nenhum treino encontrado para essa busca." : "Nenhum treino programado ainda. Toque em 'Novo treino'."} />
+          )}
+          {listaExibida.map((w) => (
+            <React.Fragment key={w.id}>
+            <WorkoutCard
+              w={w} expandido={expandidoId === w.id}
+              onToggle={() => setExpandidoId(expandidoId === w.id ? null : w.id)}
+              onEditar={abrirEdicaoTreino}
+              onDuplicar={duplicarTreino}
+              onExecutarHoje={abrirExecucao}
+              onFavoritar={favoritar}
+              onInserirResultado={abrirResultado}
+              onEditarResultado={abrirResultado}
+              onExcluirResultado={excluirResultado}
+              onCompartilharResultados={compartilharResultados}
+              onDesfazerExecucao={desfazerExecucao}
+              execucoes={execucoesPorTreino[w.id] || []}
+              onExcluir={excluir} onCompartilhar={compartilhar} legendas={legendas}
+              destaque={w.id === bannerWorkoutId}
+              senha={senha}
+              protocolo={protocolos.find((pr) => pr.id === w.protocoloId) || null}
+            />
+            {buscaLocal && !modoResultados && <TrechosBusca trechos={trechosPorId[w.id]} palavras={buscaLocal.palavras} />}
+            </React.Fragment>
+          ))}
+          {!modoResultados && !filtrosAtivos && !buscaAtiva && modoTodos && workouts.length < total && (
+            <GhostButton onClick={carregarMais} style={{ width: "100%" }}>
+              {carregandoMais ? "Carregando..." : `Carregar mais (${workouts.length}/${total})`}
+            </GhostButton>
+          )}
+          {!modoResultados && !filtrosAtivos && !buscaAtiva && !modoTodos && totalGeral > 6 && (
+            <GhostButton onClick={abrirTodos} style={{ width: "100%" }}>
+              <Lock size={14} /> Ver todos os treinos ({totalGeral})
+            </GhostButton>
+          )}
+        </>
+      )}
+
+      {resultadoSheet && (
+        <ResultadoSheet
+          w={resultadoSheet.w}
+          inicial={resultadoSheet.edit}
+          salvando={salvandoRes}
+          onSalvar={salvarResultado}
+          onFechar={() => setResultadoSheet(null)}
+        />
+      )}
+
+      {execucao && (
+        <ExecutarTreinoSheet
+          w={execucao.w}
+          programacoes={programacoesExec}
+          biblioteca={biblioteca}
+          salvando={salvandoExec}
+          onFechar={() => setExecucao(null)}
+          onConfirmar={confirmarExecucao}
+        />
+      )}
+
+      {Modal}
+
+      {sheetAberto && (
+        <Sheet title={editando ? "Editar treino" : copiaInicial ? "Treino duplicado" : "Novo treino"} onClose={fecharSheetTreino}>
+          {copiaInicial && (
+            <div style={{ fontSize: 12.5, color: "#E4DE00", background: "rgba(228,222,0,0.08)", border: "1px solid rgba(228,222,0,0.3)", borderRadius: 8, padding: "8px 10px", marginBottom: 14, lineHeight: 1.4 }}>
+              Cópia pronta para editar. Ajuste o que precisar e toque em Salvar para criar o treino novo.
+            </div>
+          )}
+          <WorkoutForm
+            inicial={editando ? treinoEmEdicao : copiaInicial}
+            onSalvar={salvar}
+            onCancelar={fecharSheetTreino}
+            legendas={legendas}
+            salvando={salvandoTreino}
+            protocolos={protocolos}
+            biblioteca={biblioteca}
+            sugestoesEx={sugestoesEx}
+            onSugerirExercicios={sugerirExercicios}
+          />
+        </Sheet>
+      )}
+    </div>
+  );
+}
+
+/* =================================================================
+   PROTOCOLOS DE TREINO
+================================================================= */
+
+function buildShareUrlProtocolo(protocoloId) {
+  const { origin, pathname } = window.location;
+  return `${origin}${pathname}#/p/${protocoloId}`;
+}
+
+function ProtocoloForm({ inicial, onSalvar, onCancelar, onExcluir, salvando, erro }) {
+  const [form, setForm] = useState(inicial || { titulo: "", resumo: "", duracao: "", objetivo: "", tags: "", descricao: "", icone: "" });
+  const iconeSel = iconeProtocolo(form.icone);
+
+  return (
+    <div>
+      <Field label="Ícone (opcional)">
+        {/* Os ícones quebram para a linha de baixo; pode adicionar mais no futuro sem estourar a tela */}
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
+          {ICONES_PROTOCOLO.map((ic) => {
+            const ativo = form.icone === ic.id;
+            return (
+              <button
+                type="button"
+                key={ic.id}
+                title={ic.nome}
+                onClick={() => setForm({ ...form, icone: ativo ? "" : ic.id })}
+                style={{
+                  width: 48, height: 48, flexShrink: 0, padding: 5, boxSizing: "border-box", cursor: "pointer",
+                  background: ativo ? "#E4DE0033" : "#1C1D20", border: `1.5px solid ${ativo ? "#E4DE00" : "#2E2F34"}`,
+                  borderRadius: 8, display: "flex", alignItems: "center", justifyContent: "center",
+                }}
+              >
+                <img src={ic.src} alt={ic.nome} style={{ width: 36, height: 36, objectFit: "contain", display: "block" }} />
+              </button>
+            );
+          })}
+        </div>
+        <div style={{ fontSize: 11.5, lineHeight: 1.4, color: iconeSel ? "#E4DE00" : "#8E8F96", marginTop: 8 }}>
+          {iconeSel ? `${iconeSel.nome} — ${iconeSel.sub} (toque de novo para remover)` : "Toque em um ícone para escolher."}
+        </div>
+      </Field>
+      <Field label="Título do protocolo">
+        <TextInput value={form.titulo} onChange={(e) => setForm({ ...form, titulo: e.target.value })} placeholder='Ex: "Protocolo de força — 8 semanas"' />
+      </Field>
+      <Field label="Resumo breve (aparece na lista)">
+        <AutoTextArea
+          value={form.resumo}
+          onChange={(e) => setForm({ ...form, resumo: e.target.value })}
+          placeholder="Em 1-2 frases: do que se trata esse protocolo..."
+          style={{ minHeight: 60 }}
+        />
+      </Field>
+      <div style={{ display: "flex", gap: 10 }}>
+        <Field label="Duração (opcional)">
+          <TextInput value={form.duracao} onChange={(e) => setForm({ ...form, duracao: e.target.value })} placeholder="Ex: 8 semanas" />
+        </Field>
+        <Field label="Objetivo (opcional)">
+          <TextInput value={form.objetivo} onChange={(e) => setForm({ ...form, objetivo: e.target.value })} placeholder="Ex: Hipertrofia" />
+        </Field>
+      </div>
+      <Field label="Tags / palavras-chave">
+        <TextInput value={form.tags} onChange={(e) => setForm({ ...form, tags: e.target.value })} placeholder="Ex: força, iniciante, retorno de lesão" />
+      </Field>
+      <Field label="Descrição completa do protocolo">
+        <AutoTextArea
+          value={form.descricao}
+          onChange={(e) => setForm({ ...form, descricao: e.target.value })}
+          placeholder={"Explique as fases, regras, progressão, observações..."}
+          style={{ minHeight: 180 }}
+        />
+      </Field>
+      {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginBottom: 12 }}>{erro}</div>}
+      <div style={{ display: "flex", gap: 10 }}>
+        <GhostButton onClick={onCancelar} style={{ flex: 1 }}>Cancelar</GhostButton>
+        <PrimaryButton onClick={() => onSalvar(form)} disabled={salvando} style={{ flex: 1 }}>
+          <Save size={16} /> {salvando ? "Salvando..." : "Salvar protocolo"}
+        </PrimaryButton>
+      </div>
+      {inicial && onExcluir && (
+        <GhostButton onClick={onExcluir} style={{ width: "100%", marginTop: 10, color: "#E6483F", borderColor: "#E6483F55" }}>
+          <Trash2 size={15} /> Excluir protocolo
+        </GhostButton>
+      )}
+    </div>
+  );
+}
+
+const dataExtensa = (iso) => (/^\d{4}-\d{2}-\d{2}/.test(String(iso || "")) ? `${Number(iso.slice(8, 10))} ${MESES_ABREV[Number(iso.slice(5, 7)) - 1].toUpperCase()} ${iso.slice(0, 4)}` : "");
+function buildShareUrlNoticia(id) {
+  const { origin, pathname } = window.location;
+  return `${origin}${pathname}#/n/${id}`;
+}
+function parseHashNoticiaId() {
+  const m = window.location.hash.match(/^#\/n\/(.+)$/);
+  return m ? m[1] : null;
+}
+const TAGS_NOTICIA = ["DICA DO CT", "NOTÍCIA", "AVISO", "SOBRE O MÉTODO"];
+
+function BlocoApresentacao({ ap, onEditar, onExcluir, onMoverCima, onMoverBaixo, ehPrimeiro, ehUltimo, onOcultar, onCompartilhar }) {
+  const [lerTudo, setLerTudo] = useState(false);
+  const temResumo = !!ap.resumo && ap.resumo.trim() !== (ap.descricao || "").trim();
+  const texto = temResumo && !lerTudo ? ap.resumo : ap.descricao || ap.resumo;
+  const corpo = (
+    <>
+      {ap.data && (
+        <div style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, fontWeight: 700, color: "#E4DE00", marginTop: 12, letterSpacing: "0.05em" }}>
+          <CalendarDays size={13} /> {dataExtensa(ap.data)}
+        </div>
+      )}
+      {texto && (
+        <div style={{ fontSize: 15, color: "#D0D1D6", lineHeight: 1.65, marginTop: ap.data ? 8 : 14, whiteSpace: "pre-wrap" }}>{texto}</div>
+      )}
+      {temResumo && ap.descricao && (
+        <button onClick={() => setLerTudo(!lerTudo)} style={{ background: "none", border: "none", color: "#E4DE00", fontSize: 13, fontWeight: 700, cursor: "pointer", padding: 0, marginTop: 10 }}>
+          {lerTudo ? "Mostrar só o resumo" : "Ler completo"}
+        </button>
+      )}
+    </>
+  );
+  const controles = (
+    <div style={{ display: "flex", gap: 10, flexShrink: 0, alignItems: "center" }}>
+      <ChevronUp
+        size={17}
+        color={ehPrimeiro ? "#3A3B40" : "#8E8F96"}
+        style={{ cursor: ehPrimeiro ? "default" : "pointer" }}
+        onClick={() => !ehPrimeiro && onMoverCima(ap.id)}
+      />
+      <ChevronDown
+        size={17}
+        color={ehUltimo ? "#3A3B40" : "#8E8F96"}
+        style={{ cursor: ehUltimo ? "default" : "pointer" }}
+        onClick={() => !ehUltimo && onMoverBaixo(ap.id)}
+      />
+      {onCompartilhar && <Share2 size={16} color="#8E8F96" style={{ cursor: "pointer" }} onClick={() => onCompartilhar(ap)} />}
+      {onOcultar && <EyeOff size={16} color="#8E8F96" style={{ cursor: "pointer" }} onClick={() => onOcultar(ap)} />}
+      <Pencil size={16} color="#8E8F96" style={{ cursor: "pointer" }} onClick={() => onEditar(ap)} />
+    </div>
+  );
+
+  if (ap.imagemUrl) {
+    return (
+      <div style={{ marginBottom: 22 }}>
+        <div style={{ position: "relative", borderRadius: 12, overflow: "hidden", background: "#111" }}>
+          <img
+            src={ap.imagemUrl}
+            alt=""
+            style={{ width: "100%", height: 210, objectFit: "cover", display: "block" }}
+            onError={(e) => { e.target.style.display = "none"; }}
+          />
+          <div style={{
+            position: "absolute", inset: 0,
+            background: "linear-gradient(180deg, rgba(0,0,0,0.15) 0%, rgba(0,0,0,0.1) 40%, rgba(0,0,0,0.75) 100%)",
+          }} />
+          <div style={{ position: "absolute", top: 12, left: 12, right: 12, display: "flex", justifyContent: "space-between" }}>
+            <span style={{
+              display: "inline-block", background: "#E4DE00", color: "#0A0A0A", fontWeight: 800,
+              fontSize: 11, letterSpacing: "0.08em", padding: "5px 12px", textTransform: "uppercase",
+            }}>
+              {ap.tag || "SOBRE O MÉTODO"}
+            </span>
+            <div style={{ background: "rgba(10,10,10,0.55)", borderRadius: 6, padding: "3px 6px", display: "flex", gap: 8 }}>
+              {controles}
+            </div>
+          </div>
+          <div style={{ position: "absolute", left: 0, bottom: 16, maxWidth: "88%" }}>
+            <span style={{
+              display: "inline-block", background: "#E4DE00", color: "#0A0A0A",
+              fontFamily: "'Outfit', sans-serif", fontSize: 22, lineHeight: 1.2,
+              textTransform: "uppercase", padding: "6px 14px 6px 12px",
+            }}>
+              {ap.titulo}
+            </span>
+          </div>
+        </div>
+        {corpo}
+        <div style={{ height: 1, background: "#26272B", marginTop: 20 }} />
+      </div>
+    );
+  }
+
+  return (
+    <div style={{ marginBottom: 22 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+        <span style={{
+          display: "inline-block", background: "#E4DE00", color: "#0A0A0A", fontWeight: 800,
+          fontSize: 11, letterSpacing: "0.08em", padding: "5px 12px", borderRadius: 4, marginBottom: 14,
+          textTransform: "uppercase",
+        }}>
+          {ap.tag || "SOBRE O MÉTODO"}
+        </span>
+        {controles}
+      </div>
+      <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 28, lineHeight: 1.15, color: "#FFFFFF", textTransform: "uppercase", letterSpacing: "0.01em" }}>
+        {ap.titulo}
+      </div>
+      {corpo}
+      <div style={{ height: 1, background: "#26272B", marginTop: 20 }} />
+    </div>
+  );
+}
+
+function ApresentacoesMetodo({ apresentacoes, setApresentacoes, senha, onToast }) {
+  const { pedir, Modal } = useSenhaGate(senha);
+  const [sheetAberto, setSheetAberto] = useState(false);
+  const [editandoId, setEditandoId] = useState(null);
+  const [salvando, setSalvando] = useState(false);
+  const [processandoImagem, setProcessandoImagem] = useState(false);
+  const [erro, setErro] = useState("");
+  const [form, setForm] = useState({ tag: "DICA DO CT", titulo: "", descricao: "", imagemUrl: "", data: dataISOLocal(new Date()), resumo: "" });
+  const [verArquivo, setVerArquivo] = useState(false);
+  const visiveis = apresentacoes.filter((x) => !x.oculta);
+  const ocultas = apresentacoes.filter((x) => x.oculta);
+
+  const escolherFoto = async (e) => {
+    const arquivo = e.target.files && e.target.files[0];
+    e.target.value = "";
+    if (!arquivo) return;
+    setProcessandoImagem(true);
+    try {
+      const dataUrl = await comprimirImagem(arquivo, 800, 0.65);
+      setForm((f) => ({ ...f, imagemUrl: dataUrl }));
+    } catch (err) {
+      console.error(err);
+    }
+    setProcessandoImagem(false);
+  };
+
+  const abrirNovo = () => pedir(() => {
+    setEditandoId(null);
+    setForm({ tag: "DICA DO CT", titulo: "", descricao: "", imagemUrl: "", data: dataISOLocal(new Date()), resumo: "" });
+    setErro("");
+    setSheetAberto(true);
+  });
+  const abrirEdicao = (ap) => pedir(() => {
+    setEditandoId(ap.id);
+    setForm(ap);
+    setErro("");
+    setSheetAberto(true);
+  });
+  // Exclusão só existe dentro da tela de edição (que já exige a senha)
+  const excluirDaEdicao = () => pedir(async () => {
+    if (!editandoId || !window.confirm("Excluir esta apresentação? Essa ação não pode ser desfeita.")) return;
+    await excluirApresentacaoDb(editandoId);
+    setApresentacoes((prev) => prev.filter((a) => a.id !== editandoId));
+    setSheetAberto(false);
+    if (onToast) onToast("Apresentação excluída");
+  });
+
+  const mover = (id, direcao) => pedir(async () => {
+    const idx = visiveis.findIndex((x) => x.id === id);
+    const novoIdx = idx + direcao;
+    if (idx < 0 || novoIdx < 0 || novoIdx >= visiveis.length) return;
+    const atual = visiveis[idx];
+    const vizinho = visiveis[novoIdx];
+    const novos = apresentacoes
+      .map((x) => (x.id === atual.id ? { ...x, ordem: vizinho.ordem } : x.id === vizinho.id ? { ...x, ordem: atual.ordem } : x))
+      .sort((p, q) => p.ordem - q.ordem);
+    setApresentacoes(novos);
+    await Promise.all([
+      atualizarOrdemApresentacaoDb(atual.id, vizinho.ordem),
+      atualizarOrdemApresentacaoDb(vizinho.id, atual.ordem),
+    ]);
+  });
+
+  const compartilhar = async (ap) => {
+    const ok = await copyToClipboard(buildShareUrlNoticia(ap.id));
+    if (onToast) onToast(ok ? "Link copiado! Cole na descrição do post." : "Não consegui copiar o link");
+  };
+  const ocultar = (ap) => pedir(async () => {
+    const ok = await atualizarCamposApresentacaoDb(ap.id, { oculta: true });
+    if (!ok) { if (onToast) onToast("Não consegui esconder: rode o noticias_ct.sql no Supabase"); return; }
+    setApresentacoes((prev) => prev.map((x) => (x.id === ap.id ? { ...x, oculta: true } : x)));
+    if (onToast) onToast("Escondida. Está no Arquivo para trazer de volta.");
+  });
+  // Trazer de volta: sai do arquivo, vai para o topo e a data vira hoje
+  const trazerDeVolta = (ap) => pedir(async () => {
+    const menor = Math.min(0, ...apresentacoes.map((x) => x.ordem || 0)) - 1;
+    const hoje = dataISOLocal(new Date());
+    const ok = await atualizarCamposApresentacaoDb(ap.id, { oculta: false, data: hoje, ordem: menor });
+    if (!ok) { if (onToast) onToast("Não consegui trazer de volta: rode o noticias_ct.sql no Supabase"); return; }
+    setApresentacoes((prev) => prev.map((x) => (x.id === ap.id ? { ...x, oculta: false, data: hoje, ordem: menor } : x)).sort((p, q) => p.ordem - q.ordem));
+    if (onToast) onToast("De volta ao topo, com a data de hoje");
+  });
+  const excluirDoArquivo = (ap) => pedir(async () => {
+    if (!window.confirm(`Excluir "${ap.titulo}" de vez? Essa ação não pode ser desfeita.`)) return;
+    await excluirApresentacaoDb(ap.id);
+    setApresentacoes((prev) => prev.filter((x) => x.id !== ap.id));
+    if (onToast) onToast("Apresentação excluída");
+  });
+
+  const salvar = async () => {
+    setSalvando(true);
+    setErro("");
+    if (editandoId) {
+      const ok = await atualizarApresentacaoDb(editandoId, form);
+      setSalvando(false);
+      if (!ok) { setErro("Não consegui salvar no banco. Confirme se a tabela \"apresentacoes\" existe no Supabase."); return; }
+      setApresentacoes((prev) => prev.map((a) => (a.id === editandoId ? { ...a, ...form, id: editandoId, atualizadoEm: new Date().toISOString() } : a)));
+    } else {
+      const proximaOrdem = apresentacoes.length > 0 ? Math.max(...apresentacoes.map((a) => a.ordem || 0)) + 1 : 0;
+      const nova = await inserirApresentacaoDb(form, proximaOrdem);
+      setSalvando(false);
+      if (!nova) { setErro("Não consegui salvar no banco. Confirme se a tabela \"apresentacoes\" existe no Supabase (rode o supabase-schema.sql)."); return; }
+      setApresentacoes((prev) => [...prev, nova]);
+    }
+    setSheetAberto(false);
+    if (onToast) onToast("Apresentação salva!");
+  };
+
+  return (
+    <div>
+      {visiveis.map((ap, i) => (
+        <BlocoApresentacao
+          key={ap.id}
+          ap={ap}
+          onEditar={abrirEdicao}
+          onMoverCima={(id) => mover(id, -1)}
+          onMoverBaixo={(id) => mover(id, 1)}
+          onOcultar={ocultar}
+          onCompartilhar={compartilhar}
+          ehPrimeiro={i === 0}
+          ehUltimo={i === visiveis.length - 1}
+        />
+      ))}
+
+      <button
+        onClick={abrirNovo}
+        style={{
+          width: "100%", background: "none", border: "1px dashed #3A3B40", borderRadius: 10, padding: "14px",
+          color: "#8E8F96", fontSize: 12.5, cursor: "pointer", display: "flex", alignItems: "center",
+          justifyContent: "center", gap: 6, marginBottom: 22,
+        }}
+      >
+        <Plus size={14} /> Nova notícia / dica / apresentação
+      </button>
+
+      <button
+        onClick={() => pedir(() => setVerArquivo((v) => !v))}
+        style={{ width: "100%", background: "none", border: "none", color: "#8E8F96", fontSize: 12.5, fontWeight: 700, cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", gap: 6, marginBottom: 14 }}
+      >
+        <EyeOff size={14} /> {verArquivo ? "Fechar arquivo" : "Arquivo (escondidas)"}
+      </button>
+      {verArquivo && (
+        <div style={{ marginBottom: 22 }}>
+          {ocultas.length === 0 && <div style={{ fontSize: 12.5, color: "#8E8F96", textAlign: "center" }}>Nada escondido por enquanto.</div>}
+          {ocultas.map((ap) => (
+            <div key={ap.id} style={{ background: "#1A1B1E", border: "1px solid #26272B", borderLeft: "3px solid #3A3B40", borderRadius: 12, padding: "12px 14px", marginBottom: 10 }}>
+              <div style={{ fontSize: 10.5, fontWeight: 800, color: "#8E8F96", letterSpacing: "0.08em" }}>{ap.tag || "SOBRE O MÉTODO"}{ap.data ? ` · ${dataExtensa(ap.data)}` : ""}</div>
+              <div style={{ fontSize: 15, fontWeight: 700, color: "#F1EFE9", marginTop: 4 }}>{tituloLegivel(ap.titulo)}</div>
+              {ap.resumo && <div style={{ fontSize: 12.5, color: "#9A9BA2", marginTop: 4, lineHeight: 1.5 }}>{ap.resumo}</div>}
+              <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+                <PrimaryButton onClick={() => trazerDeVolta(ap)}><Eye size={14} /> Trazer de volta</PrimaryButton>
+                <GhostButton onClick={() => abrirEdicao(ap)}><Pencil size={13} /> Editar</GhostButton>
+                <GhostButton onClick={() => excluirDoArquivo(ap)} style={{ color: "#E6483F", borderColor: "#E6483F55" }}><Trash2 size={13} /> Excluir</GhostButton>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {Modal}
+
+      {sheetAberto && (
+        <Sheet title={editandoId ? "Editar apresentação" : "Nova apresentação"} onClose={() => setSheetAberto(false)}>
+          <Field label="Etiqueta pequena (opcional)">
+            <TextInput value={form.tag || ""} onChange={(e) => setForm({ ...form, tag: e.target.value })} placeholder="Ex: DICA DO CT" />
+            <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+              {TAGS_NOTICIA.map((t) => (
+                <button key={t} type="button" onClick={() => setForm({ ...form, tag: t })} style={{ cursor: "pointer", borderRadius: 999, padding: "5px 11px", fontSize: 11.5, fontWeight: 700, background: form.tag === t ? "#E4DE00" : "#1C1D20", color: form.tag === t ? "#0A0A0A" : "#B9BABF", border: `1px solid ${form.tag === t ? "#E4DE00" : "#3A3B40"}` }}>{t}</button>
+              ))}
+            </div>
+          </Field>
+          <Field label="Data da apresentação">
+            <TextInput type="date" value={form.data || ""} onChange={(e) => setForm({ ...form, data: e.target.value })} style={estiloDataHora} />
+          </Field>
+          <Field label="Título grande">
+            <AutoTextArea
+              value={form.titulo}
+              onChange={(e) => setForm({ ...form, titulo: e.target.value })}
+              placeholder='Ex: "CANTIL É UM MÉTODO DE TREINO FUNCIONAL"'
+              style={{ minHeight: 70 }}
+            />
+          </Field>
+          <Field label={`Resumo (aparece no card e na página para compartilhar) · ${(form.resumo || "").length}/280`}>
+            <AutoTextArea
+              value={form.resumo || ""}
+              onChange={(e) => setForm({ ...form, resumo: e.target.value.slice(0, 280) })}
+              placeholder="2 ou 3 frases que fazem a pessoa querer clicar. Pensado para virar print de rede social."
+              style={{ minHeight: 80 }}
+            />
+          </Field>
+          <Field label="Texto completo">
+            <AutoTextArea
+              value={form.descricao}
+              onChange={(e) => setForm({ ...form, descricao: e.target.value })}
+              placeholder="Explique sua proposta, filosofia de treino, o que torna o método diferente..."
+              style={{ minHeight: 140 }}
+            />
+          </Field>
+          <Field label="Foto (opcional, compactada automaticamente)">
+            <input
+              type="file"
+              accept="image/*"
+              onChange={escolherFoto}
+              style={{ color: "#B9BABF", fontSize: 13, width: "100%" }}
+            />
+            {processandoImagem && (
+              <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 6 }}>Compactando imagem...</div>
+            )}
+            {form.imagemUrl && !processandoImagem && (
+              <div style={{ display: "flex", alignItems: "center", gap: 10, marginTop: 8 }}>
+                <img
+                  src={form.imagemUrl}
+                  alt=""
+                  style={{ width: 56, height: 56, borderRadius: 8, objectFit: "cover", border: "1px solid #3A3B40" }}
+                />
+                <GhostButton onClick={() => setForm({ ...form, imagemUrl: "" })}>Remover foto</GhostButton>
+              </div>
+            )}
+          </Field>
+          {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginBottom: 12 }}>{erro}</div>}
+          <PrimaryButton onClick={salvar} disabled={salvando || processandoImagem} style={{ width: "100%" }}>
+            <Save size={16} /> {salvando ? "Salvando..." : processandoImagem ? "Aguarde a imagem..." : "Salvar apresentação"}
+          </PrimaryButton>
+          {editandoId && (
+            <GhostButton onClick={excluirDaEdicao} style={{ width: "100%", marginTop: 10, color: "#E6483F", borderColor: "#E6483F55" }}>
+              <Trash2 size={15} /> Excluir apresentação
+            </GhostButton>
+          )}
+        </Sheet>
+      )}
+    </div>
+  );
+}
+
+function ProtocoloCard({ p, expandido, onToggle, onEditar, onExcluir, onCompartilhar }) {
+  const tags = (p.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
+  return (
+    <div style={{
+      background: "linear-gradient(160deg, #1C1D20, #151618)", border: "1px solid #2A2B2F",
+      borderLeft: "3px solid #E4DE00", borderRadius: 12, marginBottom: 14, overflow: "hidden",
+    }}>
+      <div style={{ padding: "18px 18px 16px" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, cursor: "pointer" }} onClick={onToggle}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            {p.icone && <IconeProtocolo id={p.icone} size={40} />}
+            <div>
+              <span style={{ fontSize: 10.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.1em", textTransform: "uppercase" }}>
+                Protocolo
+              </span>
+              <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 20, color: "#FFFFFF", letterSpacing: "0.02em", textTransform: "uppercase", marginTop: 4, lineHeight: 1.15 }}>
+                {p.titulo || "Protocolo sem título"}
+              </div>
+            </div>
+          </div>
+          {expandido ? <ChevronDown size={20} color="#8E8F96" style={{ flexShrink: 0, marginTop: 4 }} /> : <ChevronRight size={20} color="#8E8F96" style={{ flexShrink: 0, marginTop: 4 }} />}
+        </div>
+
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 10 }}>
+          {p.duracao && <Badge>{p.duracao}</Badge>}
+          {p.objetivo && <Badge>{p.objetivo}</Badge>}
+        </div>
+
+        {p.resumo && (
+          <div style={{ fontSize: 14.5, color: "#D8D8D3", marginTop: 12, lineHeight: 1.55 }}>{p.resumo}</div>
+        )}
+        {tags.length > 0 && (
+          <div style={{ display: "flex", gap: 6, marginTop: 10, flexWrap: "wrap" }}>
+            {tags.map((t) => <Badge key={t}>{t}</Badge>)}
+          </div>
+        )}
+
+        {!expandido && (
+          <button
+            onClick={onToggle}
+            style={{ background: "none", border: "none", color: "#E4DE00", fontSize: 12.5, fontWeight: 700, padding: 0, marginTop: 14, cursor: "pointer" }}
+          >
+            Ler protocolo completo →
+          </button>
+        )}
+      </div>
+
+      {expandido && (
+        <div style={{ padding: "0 18px 18px", borderTop: "1px solid #26272B" }}>
+          {p.descricao && (
+            <div style={{ fontSize: 13.5, color: "#D8D8D3", whiteSpace: "pre-wrap", marginTop: 16, lineHeight: 1.6 }}>{p.descricao}</div>
+          )}
+          {(p.criadoEm || p.atualizadoEm) && (
+            <div style={{ fontSize: 11, color: "#5f6066", marginTop: 14 }}>
+              {p.criadoEm && `Criado em ${formatarDataHora(p.criadoEm)}`}
+              {p.atualizadoEm && p.atualizadoEm !== p.criadoEm && ` · Editado em ${formatarDataHora(p.atualizadoEm)}`}
+            </div>
+          )}
+          <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+            <GhostButton onClick={() => onCompartilhar(p)} style={{ flex: 1 }}><Share2 size={14} /> Compartilhar</GhostButton>
+            <GhostButton onClick={() => onEditar(p)} style={{ flex: 1 }}><Pencil size={14} /> Editar</GhostButton>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Mini-card do protocolo (3 por linha): ícone + nome. Toque abre os detalhes.
+function ProtocoloMini({ p, onAbrir }) {
+  return (
+    <button
+      onClick={() => onAbrir(p.id)}
+      style={{
+        minWidth: 0, minHeight: 116, cursor: "pointer", padding: "12px 6px 10px",
+        background: "linear-gradient(160deg, #1C1D20, #151618)", border: "1px solid #2A2B2F", borderTop: "3px solid #E4DE00",
+        borderRadius: 12, display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "flex-start", gap: 8,
+      }}
+    >
+      {p.icone ? (
+        <IconeProtocolo id={p.icone} size={52} />
+      ) : (
+        <div style={{ width: 52, height: 52, borderRadius: 26, background: "#26272B", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+          <BookOpen size={22} color="#8E8F96" />
+        </div>
+      )}
+      <span style={{
+        fontFamily: "'Outfit', sans-serif", fontSize: 12.5, color: "#FFFFFF", textTransform: "uppercase", letterSpacing: "0.02em",
+        lineHeight: 1.2, textAlign: "center", wordBreak: "break-word", overflow: "hidden",
+        display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical",
+      }}>
+        {p.titulo || "Sem título"}
+      </span>
+    </button>
+  );
+}
+
+// Conteúdo completo do protocolo (abre ao tocar no mini-card)
+function ProtocoloDetalhe({ p, onFechar, onEditar, onCompartilhar, onVoltar }) {
+  const tags = (p.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
+  return (
+    <Sheet title={p.titulo || "Protocolo"} onClose={onFechar}>
+      {onVoltar && (
+        <button onClick={onVoltar} style={{ background: "none", border: "none", color: "#E4DE00", fontSize: 13, fontWeight: 700, padding: 0, marginBottom: 12, display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
+          <ArrowLeft size={14} /> Voltar
+        </button>
+      )}
+      {(p.icone || p.duracao || p.objetivo) && (
+        <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 12 }}>
+          {p.icone && <IconeProtocolo id={p.icone} size={56} />}
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+            {p.duracao && <Badge>{p.duracao}</Badge>}
+            {p.objetivo && <Badge>{p.objetivo}</Badge>}
+          </div>
+        </div>
+      )}
+      {p.resumo && <div style={{ fontSize: 14.5, color: "#D8D8D3", lineHeight: 1.55 }}>{p.resumo}</div>}
+      {tags.length > 0 && (
+        <div style={{ display: "flex", gap: 6, marginTop: 10, flexWrap: "wrap" }}>
+          {tags.map((t) => <Badge key={t}>{t}</Badge>)}
+        </div>
+      )}
+      {p.descricao && (
+        <div style={{ fontSize: 13.5, color: "#D8D8D3", whiteSpace: "pre-wrap", marginTop: 16, paddingTop: 16, borderTop: "1px solid #26272B", lineHeight: 1.6 }}>{p.descricao}</div>
+      )}
+      {(p.criadoEm || p.atualizadoEm) && (
+        <div style={{ fontSize: 11, color: "#5f6066", marginTop: 14 }}>
+          {p.criadoEm && `Criado em ${formatarDataHora(p.criadoEm)}`}
+          {p.atualizadoEm && p.atualizadoEm !== p.criadoEm && ` · Editado em ${formatarDataHora(p.atualizadoEm)}`}
+        </div>
+      )}
+      {(onCompartilhar || onEditar) && (
+        <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+          {onCompartilhar && <GhostButton onClick={() => onCompartilhar(p)} style={{ flex: 1 }}><Share2 size={14} /> Compartilhar</GhostButton>}
+          {onEditar && <GhostButton onClick={() => onEditar(p)} style={{ flex: 1 }}><Pencil size={14} /> Editar</GhostButton>}
+        </div>
+      )}
+      {onVoltar && (
+        <GhostButton onClick={onVoltar} style={{ width: "100%", marginTop: 16 }}><ArrowLeft size={14} /> Voltar</GhostButton>
+      )}
+    </Sheet>
+  );
+}
+
+function ProtocolosTab({ senha, onToast }) {
+  const [protocolos, setProtocolos] = useState([]);
+  const [carregando, setCarregando] = useState(true);
+  const [apresentacoes, setApresentacoes] = useState([]);
+  const [busca, setBusca] = useState("");
+  const [sheetAberto, setSheetAberto] = useState(false);
+  const [editando, setEditando] = useState(null);
+  const [salvando, setSalvando] = useState(false);
+  const [erro, setErro] = useState("");
+  const [expandidoId, setExpandidoId] = useState(null);
+  const [detalheId, setDetalheId] = useState(null);
+  const { pedir, Modal } = useSenhaGate(senha);
+
+  const carregar = useCallback(async () => {
+    setCarregando(true);
+    const [rows, protocolosRows] = await Promise.all([fetchApresentacoes(), fetchProtocolos()]);
+    let listaFinal = rows;
+    if (rows.length === 0) {
+      const antiga = await migrarApresentacaoAntiga();
+      if (antiga) {
+        const nova = await inserirApresentacaoDb(antiga, 0);
+        if (nova) listaFinal = [nova];
+      }
+    }
+    setApresentacoes(listaFinal);
+    setProtocolos(protocolosRows);
+    setCarregando(false);
+  }, []);
+
+  useEffect(() => { carregar(); }, [carregar]);
+
+  const abrirNovo = () => pedir(() => { setEditando(null); setErro(""); setSheetAberto(true); });
+  const abrirEdicao = (p) => pedir(() => { setDetalheId(null); setEditando(p.id); setErro(""); setSheetAberto(true); });
+  // Exclusão só existe dentro da tela de edição (que já exige a senha)
+  const excluirDaEdicao = () => pedir(async () => {
+    if (!editando || !window.confirm("Excluir este protocolo? Essa ação não pode ser desfeita.")) return;
+    await excluirProtocoloDb(editando);
+    setProtocolos((prev) => prev.filter((p) => p.id !== editando));
+    setSheetAberto(false);
+    setEditando(null);
+    if (onToast) onToast("Protocolo excluído");
+  });
+
+  const salvar = async (form) => {
+    if (salvando) return;
+    setSalvando(true);
+    setErro("");
+    const resultado = editando ? await atualizarProtocoloDb(editando, form) : await inserirProtocoloDb(form);
+    setSalvando(false);
+    if (!resultado) {
+      setErro("Não consegui salvar no banco. Confirme se a tabela \"protocolos\" existe no Supabase (rode o supabase-schema.sql) e tente de novo.");
+      return;
+    }
+    setSheetAberto(false);
+    setEditando(null);
+    if (onToast) onToast("Protocolo salvo!");
+    carregar();
+  };
+
+  const compartilhar = async (p) => {
+    const ok = await copyToClipboard(buildShareUrlProtocolo(p.id));
+    onToast(ok ? "Link do protocolo copiado!" : "Não consegui copiar o link");
+  };
+
+  const textoBuscavel = (p) => [p.titulo, p.resumo, p.descricao, p.duracao, p.objetivo, p.tags].filter(Boolean).join(" ").toLowerCase();
+  const buscaAtiva = busca.trim().length > 0;
+  const listaExibida = buscaAtiva ? protocolos.filter((p) => textoBuscavel(p).includes(busca.trim().toLowerCase())) : protocolos;
+
+  return (
+    <div>
+      <ApresentacoesMetodo apresentacoes={apresentacoes} setApresentacoes={setApresentacoes} senha={senha} onToast={onToast} />
+
+      {/* Divisão visual entre as apresentações e os protocolos */}
+      <div style={{
+        margin: "0 -16px 14px", padding: "9px 16px", background: "#16171A",
+        borderTop: "2px solid #E4DE00", borderBottom: "1px solid #26272B",
+        display: "flex", justifyContent: "space-between", alignItems: "center",
+      }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <BookOpen size={17} color="#E4DE00" />
+          <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 18, color: "#FFFFFF", letterSpacing: "0.06em" }}>PROTOCOLOS</span>
+        </div>
+        <PrimaryButton onClick={abrirNovo}><Plus size={15} /> Novo</PrimaryButton>
+      </div>
+
+      <div style={{ position: "relative", marginBottom: 14 }}>
+        <Search size={15} style={{ position: "absolute", left: 10, top: 12, color: "#8E8F96" }} />
+        <TextInput
+          placeholder="Buscar por título, objetivo, tag, conteúdo..."
+          value={busca}
+          onChange={(e) => setBusca(e.target.value)}
+          style={{ paddingLeft: 32 }}
+        />
+      </div>
+
+      {carregando ? (
+        <Spinner label="Carregando protocolos..." />
+      ) : (
+        <>
+          {listaExibida.length === 0 && (
+            <EmptyState text={buscaAtiva ? "Nenhum protocolo encontrado para essa busca." : "Nenhum protocolo criado ainda. Toque em 'Novo protocolo'."} />
+          )}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 8 }}>
+            {listaExibida.map((p) => <ProtocoloMini key={p.id} p={p} onAbrir={setDetalheId} />)}
+          </div>
+        </>
+      )}
+
+      {detalheId && protocolos.find((p) => p.id === detalheId) && (
+        <ProtocoloDetalhe
+          p={protocolos.find((p) => p.id === detalheId)}
+          onFechar={() => setDetalheId(null)}
+          onEditar={abrirEdicao}
+          onCompartilhar={compartilhar}
+        />
+      )}
+
+      {Modal}
+
+      {sheetAberto && (
+        <Sheet title={editando ? "Editar protocolo" : "Novo protocolo"} onClose={() => { setSheetAberto(false); setEditando(null); }}>
+          <ProtocoloForm
+            inicial={editando ? protocolos.find((p) => p.id === editando) : null}
+            onSalvar={salvar}
+            onCancelar={() => { setSheetAberto(false); setEditando(null); }}
+            onExcluir={editando ? excluirDaEdicao : null}
+            salvando={salvando}
+            erro={erro}
+          />
+        </Sheet>
+      )}
+    </div>
+  );
+}
+
+/* =================================================================
+   PROGRAMAÇÃO SEMANAL
+================================================================= */
+
+// Seletor do objetivo/aptidão ao lado do exercício
+function ObjetivoSelect({ valor, onChange }) {
+  const lista = valor && !APTIDOES.includes(valor) ? [...APTIDOES, valor] : APTIDOES;
+  return (
+    <Select
+      value={valor || ""}
+      onChange={(e) => {
+        if (e.target.value === "__outro__") {
+          const txt = window.prompt("Digite o objetivo / aptidão:");
+          if (txt && txt.trim()) onChange(txt.trim());
+          return;
+        }
+        onChange(e.target.value);
+      }}
+    >
+      <option value="">Objetivo...</option>
+      {lista.map((o) => <option key={o} value={o}>{o}</option>)}
+      <option value="__outro__">✎ Outro…</option>
+    </Select>
+  );
+}
+
+// Campo "digite e escolha": busca na biblioteca de exercícios, ou usa o texto digitado
+function AdicionarExercicio({ biblioteca, onAdd, placeholder = "+ Adicionar exercício (digite para buscar)" }) {
+  const [texto, setTexto] = useState("");
+  const termo = texto.trim().toLowerCase();
+  const sugestoes = termo ? biblioteca.filter((e) => variantesDe(e).some((v) => v.toLowerCase().includes(termo))).slice(0, 6) : [];
+  const exato = biblioteca.some((e) => variantesDe(e).some((v) => v.trim().toLowerCase() === termo));
+  const adicionar = (nome) => {
+    const n = (nome || "").trim();
+    if (!n) return;
+    onAdd(n);
+    setTexto("");
+  };
+  const linha = {
+    display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, width: "100%", textAlign: "left",
+    background: "none", border: "none", borderBottom: "1px solid #2E2F34", padding: "10px 12px", cursor: "pointer",
+    fontSize: 13.5, color: "#F1EFE9",
+  };
+  return (
+    <div style={{ marginTop: 6 }}>
+      <TextInput
+        value={texto}
+        onChange={(e) => setTexto(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter") return;
+          e.preventDefault();
+          // vírgula, ponto e vírgula ou quebra de linha: adiciona vários de uma vez, todos na mesma aptidão
+          if (/[,;\n]/.test(texto)) {
+            const partes = texto.split(/[,;\n]+/).map((p) => p.trim()).filter(Boolean);
+            partes.forEach((p) => onAdd(p));
+            setTexto("");
+          } else adicionar(sugestoes[0] ? sugestoes[0].nome : texto);
+        }}
+        placeholder={placeholder}
+        enterKeyHint="done"
+      />
+      {termo && (
+        <div style={{ background: "#212226", border: "1px solid #2E2F34", borderRadius: 8, marginTop: 6, overflow: "hidden" }}>
+          {sugestoes.map((e) => (
+            <button key={e.id} onClick={() => adicionar(e.nome)} style={linha}>
+              <span style={{ fontWeight: 700 }}>{e.nome}</span>
+              {e.grupoGrande && <span style={{ fontSize: 11, color: "#8E8F96" }}>{e.grupoGrande}</span>}
+            </button>
+          ))}
+          {!exato && (
+            <button onClick={() => adicionar(texto)} style={{ ...linha, color: "#E4DE00", fontWeight: 700, borderBottom: "none" }}>
+              + Usar "{texto.trim()}"
+            </button>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ProgramacaoForm({ inicial, biblioteca, objetivoSugerido, onSalvar, onCancelar, salvando }) {
+  const [form, setForm] = useState(
+    inicial
+      ? { ...inicial, semanaInicio: inicial.semanaInicio || segundaDe(inicial.criadoEm) }
+      : { nome: "", destaque: false, descricao: "", semanaInicio: segundaDe(), dias: diasVazios() }
+  );
+
+  const [expandidos, setExpandidos] = useState({}); // dias com a aba "anteriores" aberta
+  const [previsaoAberta, setPrevisaoAberta] = useState({}); // dias com a lista de aptidões aberta
+  const [gruposNovos, setGruposNovos] = useState({}); // aptidões escolhidas no dia que ainda não têm exercício
+  const [aptMenu, setAptMenu] = useState({}); // dias com o menu "+ Adicionar aptidão" aberto
+  const [movendo, setMovendo] = useState({}); // exercício que está trocando de aptidão
+  const alternarPrevisao = (idx, apt) => setForm({
+    ...form,
+    dias: form.dias.map((d, i) => {
+      if (i !== idx) return d;
+      const atual = previsaoDoDia(d);
+      return { ...d, previsao: atual.includes(apt) ? atual.filter((x) => x !== apt) : [...atual, apt] };
+    }),
+  });
+  const resumoPrevisao = {};
+  form.dias.forEach((d) => previsaoDoDia(d).forEach((p) => { resumoPrevisao[p] = (resumoPrevisao[p] || 0) + 1; }));
+  const nomesBib = new Set(biblioteca.map((b) => normalizarTexto(b.nome)));
+
+  const definirLista = (idx, lista) => {
+    setForm({ ...form, dias: form.dias.map((d, i) => (i === idx ? { ...d, exercicios: lista } : d)) });
+  };
+  // atualização funcional: adicionar vários exercícios seguidos não perde nenhum
+  const adicionar = (idx, nome, objetivo) => {
+    setForm((prev) => ({ ...prev, dias: prev.dias.map((d, i) => (i !== idx ? d : { ...d, exercicios: [...exerciciosDoDia(d), { nome, objetivo: objetivo ?? objetivoSugerido(nome) }] })) }));
+    if (objetivo) setGruposNovos((p) => ({ ...p, [form.dias[idx].dia]: (p[form.dias[idx].dia] || []).filter((x) => normalizarTexto(x) !== normalizarTexto(objetivo)) }));
+  };
+  const trocarAptidaoGrupo = (idx, g, nova) => {
+    const dia = form.dias[idx].dia;
+    if (g.novo) { setGruposNovos((p) => ({ ...p, [dia]: (p[dia] || []).map((x) => (normalizarTexto(x) === normalizarTexto(g.apt) ? nova : x)) })); return; }
+    setForm((prev) => ({ ...prev, dias: prev.dias.map((d, i) => (i !== idx ? d : { ...d, exercicios: exerciciosDoDia(d).map((e) => (normalizarTexto(e.objetivo) === normalizarTexto(g.apt) ? { ...e, objetivo: nova } : e)) })) }));
+  };
+  const criarGrupo = (idx, apt) => {
+    const dia = form.dias[idx].dia;
+    setGruposNovos((p) => ((p[dia] || []).some((x) => normalizarTexto(x) === normalizarTexto(apt)) ? p : { ...p, [dia]: [...(p[dia] || []), apt] }));
+    setAptMenu((m) => ({ ...m, [dia]: false }));
+  };
+
+  const alterar = (idx, j, campo, valor) => definirLista(idx, exerciciosDoDia(form.dias[idx]).map((e, k) => (k === j ? { ...e, [campo]: valor } : e)));
+  const remover = (idx, j) => definirLista(idx, exerciciosDoDia(form.dias[idx]).filter((_, k) => k !== j));
+
+  return (
+    <div>
+      <Field label="Semana de (segunda-feira)">
+        <TextInput type="date" value={form.semanaInicio || ""} onChange={(e) => setForm({ ...form, semanaInicio: e.target.value })} />
+        {(() => {
+          const d = parseDataLocal(form.semanaInicio);
+          if (!d) return null;
+          const w = semanaDoAno(d);
+          return <div style={{ fontSize: 11.5, color: "#E4DE00", marginTop: 6, fontWeight: 700 }}>SEMANA {w.semana}/{w.total}</div>;
+        })()}
+      </Field>
+
+      <Field label="Nome (opcional)">
+        <TextInput value={form.nome} onChange={(e) => setForm({ ...form, nome: e.target.value })} placeholder='Ex: "CT - Fernando"' />
+      </Field>
+
+      {form.dias.map((d, i) => {
+        const lista = exerciciosDoDia(d);
+        const aberto = !!expandidos[d.dia];
+        const ocultos = !aberto && lista.length > LIMITE_VISIVEL ? lista.length - LIMITE_VISIVEL : 0;
+        return (
+          <div key={d.dia} style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 10, padding: 12, marginBottom: 10 }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: lista.length ? 8 : 2 }}>
+              <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 13, color: "#E4DE00", letterSpacing: "0.06em", textTransform: "uppercase" }}>{NOMES_DIA[d.dia]}</span>
+              {lista.length > 0 && <span style={{ fontSize: 11, color: "#8E8F96" }}>{lista.length} exercício{lista.length > 1 ? "s" : ""}</span>}
+            </div>
+            {(() => {
+              // Aptidão primeiro, exercícios dentro dela (os exercícios continuam salvos com a aptidão de cada um)
+              const mapa = new Map();
+              lista.forEach((e, j) => {
+                const k = normalizarTexto(e.objetivo);
+                if (!mapa.has(k)) mapa.set(k, { apt: (e.objetivo || "").trim(), itens: [] });
+                mapa.get(k).itens.push({ e, j });
+              });
+              const grupos = [...mapa.values()];
+              (gruposNovos[d.dia] || []).forEach((apt) => { if (!mapa.has(normalizarTexto(apt))) grupos.push({ apt, itens: [], novo: true }); });
+              const presentes = new Set(grupos.map((g) => normalizarTexto(g.apt)));
+              const menuAberto = !!aptMenu[d.dia];
+              return (
+                <>
+                  {grupos.map((g) => (
+                    <div key={normalizarTexto(g.apt) || "sem-aptidao"} style={{ background: "#212226", border: "1px solid #34353B", borderLeft: "4px solid #E4DE00", borderRadius: 10, padding: "10px 10px 8px", marginBottom: 8 }}>
+                      <div style={{ fontSize: 10.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.08em", marginBottom: 6 }}>
+                        APTIDÃO DESENVOLVIDA{g.itens.length > 0 && <span style={{ color: "#8E8F96" }}> · {g.itens.length} exercício{g.itens.length > 1 ? "s" : ""}</span>}
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <ObjetivoSelect valor={g.apt} onChange={(v) => trocarAptidaoGrupo(i, g, v)} />
+                        </div>
+                        {g.novo && <X size={18} color="#8E8F96" style={{ cursor: "pointer", flexShrink: 0 }} onClick={() => setGruposNovos((p) => ({ ...p, [d.dia]: (p[d.dia] || []).filter((x) => normalizarTexto(x) !== normalizarTexto(g.apt)) }))} />}
+                      </div>
+                      {g.itens.map(({ e, j }) => {
+                        const chave = `${d.dia}-${j}`;
+                        return (
+                          <div key={j} style={{ padding: "8px 2px 4px", borderTop: "1px solid #2A2B30", marginTop: 8 }}>
+                            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                              <div style={{ flex: 1, minWidth: 0 }}>
+                                <div style={{ fontSize: 14, fontWeight: 700, color: "#F1EFE9" }}>{e.nome}</div>
+                                {nomesBib.size > 0 && !nomesBib.has(normalizarTexto(e.nome)) && (
+                                  <div style={{ fontSize: 10.5, color: "#FF8A3D", marginTop: 2 }}>fora da biblioteca · vai para a lista de cadastro</div>
+                                )}
+                              </div>
+                              <button type="button" onClick={() => setMovendo({ ...movendo, [chave]: !movendo[chave] })} style={{ background: "none", border: "none", color: "#8E8F96", fontSize: 11.5, textDecoration: "underline", cursor: "pointer", padding: 2 }}>mover</button>
+                              <X size={17} color="#8E8F96" style={{ cursor: "pointer", flexShrink: 0 }} onClick={() => remover(i, j)} />
+                            </div>
+                            {movendo[chave] && (
+                              <div style={{ marginTop: 6 }}>
+                                <div style={{ fontSize: 11, color: "#8E8F96", marginBottom: 4 }}>Passar este exercício para a aptidão:</div>
+                                <ObjetivoSelect valor={e.objetivo} onChange={(v) => { alterar(i, j, "objetivo", v); setMovendo({ ...movendo, [chave]: false }); }} />
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                      <AdicionarExercicio
+                        biblioteca={biblioteca}
+                        placeholder="+ Exercícios desta aptidão (use vírgula para vários)"
+                        onAdd={(nome) => adicionar(i, nome, g.apt || "")}
+                      />
+                    </div>
+                  ))}
+                  <button type="button" onClick={() => setAptMenu({ ...aptMenu, [d.dia]: !menuAberto })} style={{ width: "100%", cursor: "pointer", background: "none", border: "1px dashed #E4DE0088", color: "#E4DE00", borderRadius: 10, padding: "10px 12px", fontSize: 13.5, fontWeight: 800 }}>
+                    {menuAberto ? "Fechar" : grupos.length ? "+ Adicionar outra aptidão" : "+ Escolher a aptidão do dia"}
+                  </button>
+                  {menuAberto && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+                      {APTIDOES.filter((x) => !presentes.has(normalizarTexto(x))).map((apt) => (
+                        <button type="button" key={apt} onClick={() => criarGrupo(i, apt)} style={{ cursor: "pointer", borderRadius: 999, padding: "7px 12px", fontSize: 13, fontWeight: 600, background: "#212226", color: "#E6E4DE", border: "1px solid #3A3B40" }}>{apt}</button>
+                      ))}
+                      <button type="button" onClick={() => { const t = window.prompt("Nome da aptidão:"); if (t && t.trim()) criarGrupo(i, t.trim()); }} style={{ cursor: "pointer", borderRadius: 999, padding: "7px 12px", fontSize: 13, fontWeight: 600, background: "none", color: "#B9BABF", border: "1px dashed #3A3B40" }}>✎ Outra…</button>
+                    </div>
+                  )}
+                </>
+              );
+            })()}
+
+            {/* Previsão de aptidão do dia (planejamento: não conta nos gráficos) */}
+            {(() => {
+              const prev = previsaoDoDia(d);
+              const aberta = !!previsaoAberta[d.dia];
+              const lista2 = [...APTIDOES.filter((x) => x !== "Aquecimento"), ...prev.filter((x) => !APTIDOES.includes(x))];
+              return (
+                <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px dashed #33343A" }}>
+                  <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+                    <span style={{ fontSize: 11, fontWeight: 800, color: "#8E8F96", letterSpacing: "0.08em" }}>PREVISÃO</span>
+                    {prev.map((p) => (
+                      <span key={p} onClick={() => alternarPrevisao(i, p)} style={{ display: "inline-flex", alignItems: "center", gap: 5, border: "1px dashed #E4DE00", color: "#E4DE00", borderRadius: 999, padding: "4px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
+                        {p} <X size={11} />
+                      </span>
+                    ))}
+                    <button type="button" onClick={() => setPrevisaoAberta({ ...previsaoAberta, [d.dia]: !aberta })} style={{ background: "none", border: "1px solid #3A3B40", color: "#B9BABF", borderRadius: 999, padding: "4px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
+                      {aberta ? "Fechar" : prev.length ? "+ Mais" : "+ Aptidão prevista"}
+                    </button>
+                  </div>
+                  {aberta && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 10 }}>
+                      {lista2.map((apt) => {
+                        const ativo = prev.includes(apt);
+                        return (
+                          <button type="button" key={apt} onClick={() => alternarPrevisao(i, apt)} style={{ cursor: "pointer", borderRadius: 999, padding: "6px 11px", fontSize: 12.5, fontWeight: ativo ? 800 : 600, background: ativo ? "#E4DE00" : "#212226", color: ativo ? "#0A0A0A" : "#D0D1D6", border: `1px solid ${ativo ? "#E4DE00" : "#3A3B40"}` }}>{apt}</button>
+                        );
+                      })}
+                      <button type="button" onClick={() => { const t = window.prompt("Digite a aptidão prevista:"); if (t && t.trim() && !prev.includes(t.trim())) alternarPrevisao(i, t.trim()); }} style={{ cursor: "pointer", borderRadius: 999, padding: "6px 11px", fontSize: 12.5, fontWeight: 600, background: "none", color: "#B9BABF", border: "1px dashed #3A3B40" }}>✎ Outra…</button>
+                    </div>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+        );
+      })}
+
+      {Object.keys(resumoPrevisao).length > 0 && (
+        <div style={{ background: "#1C1D20", border: "1px dashed #E4DE0066", borderRadius: 10, padding: "10px 12px", marginBottom: 12 }}>
+          <div style={{ fontSize: 11, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.08em", marginBottom: 6 }}>PREVISÃO DA SEMANA (não entra nos gráficos)</div>
+          <div style={{ fontSize: 13, color: "#E6E4DE", lineHeight: 1.6 }}>
+            {Object.entries(resumoPrevisao).sort((x, y) => y[1] - x[1]).map(([k, n]) => `${k} ${n}×`).join("  ·  ")}
+          </div>
+        </div>
+      )}
+
+      <Field label="Observações da semana (opcional, visível para todos)">
+        <AutoTextArea
+          value={form.descricao || ""}
+          onChange={(e) => setForm({ ...form, descricao: e.target.value })}
+          placeholder="Foco da semana, orientações gerais..."
+          style={{ minHeight: 70 }}
+        />
+      </Field>
+
+      <label style={{ display: "flex", alignItems: "center", gap: 9, marginBottom: 18, cursor: "pointer" }}>
+        <input
+          type="checkbox"
+          checked={!!form.destaque}
+          onChange={(e) => setForm({ ...form, destaque: e.target.checked })}
+          style={{ width: 16, height: 16 }}
+        />
+        <span style={{ fontSize: 13, color: "#B9BABF" }}>Destaque (fica visível pra todos, sem pedir senha pra ver os detalhes)</span>
+      </label>
+
+      <div style={{ display: "flex", gap: 10 }}>
+        <GhostButton onClick={onCancelar} style={{ flex: 1 }}>Cancelar</GhostButton>
+        <PrimaryButton onClick={() => onSalvar(form)} disabled={salvando} style={{ flex: 1 }}>
+          <Save size={16} /> {salvando ? "Salvando..." : "Salvar programação"}
+        </PrimaryButton>
+      </div>
+    </div>
+  );
+}
+
+function ProgramacaoCard({ item, livre = false, expandido, onToggle, onEditar, onExcluir, senha, podeEncerrar = false, onEncerrar, onReabrir }) {
+  const { pedir, Modal } = useSenhaGate(senha);
+
+  const alternar = () => {
+    if (expandido || item.destaque || livre) { onToggle(); return; }
+    pedir(() => onToggle());
+  };
+
+  const ref = dataRefProgramacao(item);
+  const w = ref ? semanaDoAno(ref) : null;
+  const fim = ref ? new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() + 6) : null;
+  const totalEx = item.dias.reduce((n, d) => n + exerciciosDoDia(d).length, 0);
+  const diasComConteudo = item.dias.filter((d) => diaTemConteudo(d) || previsaoDoDia(d).length > 0);
+  const resumoPrev = {};
+  item.dias.forEach((d) => previsaoDoDia(d).forEach((p) => { resumoPrev[p] = (resumoPrev[p] || 0) + 1; }));
+
+  return (
+    <div style={{
+      background: "#1A1B1E",
+      border: item.destaque ? "1px solid #E4DE00" : "1px solid #26272B",
+      borderRadius: 12, marginBottom: 10, overflow: "hidden",
+    }}>
+      {item.destaque && (
+        <div style={{
+          background: "#E4DE00", color: "#0A0A0A", fontWeight: 800, fontSize: 11,
+          letterSpacing: "0.08em", textTransform: "uppercase", padding: "6px 16px",
+          display: "flex", alignItems: "center", gap: 5,
+        }}>
+          <Star size={12} fill="#0A0A0A" /> Destaque
+        </div>
+      )}
+      <div style={{ padding: "14px 16px", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center" }} onClick={alternar}>
+        <div>
+          {w && (
+            <div style={{ fontSize: 10.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.1em", marginBottom: 3 }}>
+              SEMANA {w.semana}/{w.total} · {formatarDiaMes(ref)} a {formatarDiaMes(fim)}
+            </div>
+          )}
+          <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: item.destaque ? "#FFFFFF" : "#D8D8D3", letterSpacing: "0.03em", textTransform: "uppercase" }}>
+            {item.nome || (w ? `Semana ${w.semana}` : "Programação")}
+          </div>
+          {item.descricao && (
+            <div style={{ fontSize: 13, color: "#D8D8D3", marginTop: 8, whiteSpace: "pre-wrap", lineHeight: 1.5 }}>{item.descricao}</div>
+          )}
+          <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 6, display: "flex", alignItems: "center", gap: 5 }}>
+            {!(item.destaque || livre) && <Lock size={11} />}
+            {totalEx} exercício{totalEx === 1 ? "" : "s"} · {(item.destaque || livre) ? "Visível pra todos" : "Detalhes protegidos por senha"}
+          </div>
+          {podeEncerrar && onEncerrar && (
+            <button
+              onClick={(e) => { e.stopPropagation(); pedir(() => { if (window.confirm("Encerrar esta semana e enviar para o histórico (Semanas anteriores)?")) onEncerrar(item); }); }}
+              style={{ marginTop: 10, display: "inline-flex", alignItems: "center", gap: 6, background: "rgba(228,222,0,0.12)", border: "1px solid #E4DE0066", color: "#E4DE00", borderRadius: 999, padding: "6px 12px", fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}
+            >
+              <Check size={13} /> Encerrar semana
+            </button>
+          )}
+          {item.encerrada && onReabrir && (
+            <button
+              onClick={(e) => { e.stopPropagation(); pedir(() => onReabrir(item)); }}
+              style={{ marginTop: 10, display: "inline-flex", alignItems: "center", gap: 6, background: "none", border: "1px solid #3A3B40", color: "#B9BABF", borderRadius: 999, padding: "6px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}
+            >
+              Reabrir semana
+            </button>
+          )}
+        </div>
+        {expandido ? <ChevronDown size={18} color="#8E8F96" /> : <ChevronRight size={18} color="#8E8F96" />}
+      </div>
+
+      {expandido && (
+        <div style={{ padding: "0 16px 16px", borderTop: "1px solid #2E2F34" }}>
+          {diasComConteudo.length === 0 && (
+            <div style={{ fontSize: 12.5, color: "#8E8F96", marginTop: 14 }}>Nenhum exercício definido nesta programação.</div>
+          )}
+          {Object.keys(resumoPrev).length > 0 && (
+            <div style={{ marginTop: 14, border: "1px dashed #E4DE0066", borderRadius: 10, padding: "9px 12px" }}>
+              <div style={{ fontSize: 10.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.08em", marginBottom: 4 }}>PREVISÃO DA SEMANA</div>
+              <div style={{ fontSize: 13, color: "#E6E4DE", lineHeight: 1.6 }}>{Object.entries(resumoPrev).sort((x, y) => y[1] - x[1]).map(([k, n]) => `${k} ${n}×`).join("  ·  ")}</div>
+            </div>
+          )}
+          {diasComConteudo.map((d) => (
+            <div key={d.dia} style={{ marginTop: 14 }}>
+              <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 12.5, color: "#E4DE00", letterSpacing: "0.06em", textTransform: "uppercase" }}>
+                {NOMES_DIA[d.dia]}
+              </div>
+              {previsaoDoDia(d).length > 0 && (
+                <div style={{ marginTop: 5, display: "flex", flexWrap: "wrap", gap: 6 }}>
+                  {previsaoDoDia(d).map((p) => <span key={p} style={{ border: "1px dashed #E4DE00", color: "#E4DE00", borderRadius: 999, padding: "2px 9px", fontSize: 11.5, fontWeight: 700 }}>previsto: {p}</span>)}
+                </div>
+              )}
+              {exerciciosDoDia(d).map((e, j) => (
+                <div key={j} style={{ marginTop: 5, fontSize: 13.5, lineHeight: 1.4 }}>
+                  <span style={{ color: "#F1EFE9", fontWeight: 700 }}>{e.nome}</span>
+                  {e.objetivo && <span style={{ color: "#E4DE00", fontWeight: 600, fontSize: 12.5 }}> — {e.objetivo}</span>}
+                </div>
+              ))}
+              {treinosDoDia(d).map((t) => (
+                <div key={t.id} style={{ marginTop: 6, fontSize: 11.5, color: "#4CAF6D", fontWeight: 700 }}>
+                  ✓ Treino executado: {t.nome || "Treino"}{t.codigo ? ` · #${t.codigo}` : ""}
+                </div>
+              ))}
+            </div>
+          ))}
+          <div style={{ display: "flex", gap: 10, marginTop: 18 }}>
+            <GhostButton onClick={() => onEditar(item)} style={{ flex: 1 }}><Pencil size={14} /> Editar</GhostButton>
+            <GhostButton onClick={() => onExcluir(item.id)} style={{ flex: 1 }}><Trash2 size={14} /> Excluir</GhostButton>
+          </div>
+        </div>
+      )}
+      {Modal}
+    </div>
+  );
+}
+
+// Ranking com filtro de mês: "Todos" junta tudo; ou escolha um mês
+function GraficoRanking({ titulo, ajuda, eventos, unidade = "itens", leitura = "", tipo = "exercicio", ajustes = {}, onAjustar, onDesfazer, onCorrigir, ocultos = 0 }) {
+  const [itemAberto, setItemAberto] = useState(null); // rótulo normalizado do item aberto
+  const [gerenciar, setGerenciar] = useState(false);
+  const [destinoTxt, setDestinoTxt] = useState("");
+  const [mesSel, setMesSel] = useState("");
+  const [verTodos, setVerTodos] = useState(false);
+  const [tipoG, setTipoG] = useState("barras"); // barras | linha
+
+  const meses = [...new Set(eventos.map((e) => e.mes))].sort();
+  const mesAtual = meses.includes(mesSel) ? mesSel : "";
+  const base = mesAtual ? eventos.filter((e) => e.mes === mesAtual) : eventos;
+  const grupos = {};
+  base.forEach((e) => {
+    const k = normalizarTexto(e.rotulo);
+    if (!k) return;
+    if (!grupos[k]) grupos[k] = { rotulo: e.rotulo, n: 0 };
+    grupos[k].n++;
+  });
+  const linhas = Object.values(grupos).sort((a, b) => b.n - a.n || a.rotulo.localeCompare(b.rotulo));
+  const max = Math.max(1, ...linhas.map((l) => l.n));
+  const visiveis = verTodos ? linhas : linhas.slice(0, 10);
+  const rotuloMes = (m) => `${MESES_ABREV[Number(m.slice(5)) - 1]}/${m.slice(2, 4)}`;
+
+  const chip = (ativo) => ({
+    flexShrink: 0, cursor: "pointer", whiteSpace: "nowrap", borderRadius: 999, padding: "6px 12px", fontSize: 12, fontWeight: ativo ? 800 : 600,
+    background: ativo ? "#E4DE00" : "#1C1D20", color: ativo ? "#0A0A0A" : "#B9BABF", border: `1px solid ${ativo ? "#E4DE00" : "#3A3B40"}`,
+  });
+
+  return (
+    <div style={{ background: "#1A1B1E", border: "1px solid #26272B", borderRadius: 12, padding: "14px 16px", marginTop: 18 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <BarChart3 size={18} color="#E4DE00" />
+        <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF", letterSpacing: "0.05em", flex: 1 }}>{titulo}</span>
+        <button onClick={() => setGerenciar(true)} style={{ background: "none", border: "1px solid #3A3B40", borderRadius: 999, color: "#B9BABF", fontSize: 11.5, fontWeight: 700, padding: "4px 10px", cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 5 }}>
+          <SlidersHorizontal size={12} /> Ajustar nomes
+        </button>
+      </div>
+      <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 4, lineHeight: 1.4 }}>{ajuda} Toque em um item para ver os dias e corrigir.</div>
+
+      {eventos.length === 0 ? (
+        <div style={{ fontSize: 12.5, color: "#9A9A94", marginTop: 14 }}>Ainda sem dados. Monte uma programação para começar.</div>
+      ) : (
+        <>
+          <div style={{ display: "flex", gap: 6, marginTop: 12 }}>
+            <button onClick={() => setTipoG("barras")} style={chip(tipoG === "barras")}>Barras</button>
+            <button onClick={() => setTipoG("linha")} style={chip(tipoG === "linha")}>Linha</button>
+          </div>
+          {tipoG === "barras" && (
+          <div style={{ display: "flex", gap: 6, overflowX: "auto", marginTop: 10 }}>
+            <button onClick={() => setMesSel("")} style={chip(mesAtual === "")}>Todos</button>
+            {meses.map((m) => <button key={m} onClick={() => setMesSel(m)} style={chip(mesAtual === m)}>{rotuloMes(m)} · {eventos.filter((e) => e.mes === m).length}</button>)}
+          </div>
+          )}
+          {tipoG === "barras" && (
+            <div style={{ fontSize: 11.5, color: "#9A9BA2", marginTop: 10, lineHeight: 1.5 }}>
+              {mesAtual ? `${rotuloMes(mesAtual)}: ` : "Todos os meses: "}<b style={{ color: "#F1EFE9" }}>{base.length} {unidade}</b> em {linhas.length} {linhas.length === 1 ? "tipo" : "tipos"}
+              {!mesAtual && meses.length > 1 ? ` (soma dos meses: ${meses.map((m) => eventos.filter((e) => e.mes === m).length).join(" + ")} = ${meses.reduce((s, m) => s + eventos.filter((e) => e.mes === m).length, 0)})` : ""}
+              {leitura ? <><br />{leitura}</> : null}
+            </div>
+          )}
+          {tipoG === "linha" ? (() => {
+            const total = {};
+            eventos.forEach((e) => { const k = normalizarTexto(e.rotulo); if (k) { total[k] = total[k] || { rotulo: e.rotulo, n: 0 }; total[k].n++; } });
+            const top = Object.values(total).sort((x, y) => y.n - x.n).slice(0, 6);
+            const series = top.map((t) => ({
+              rotulo: t.rotulo,
+              pontos: meses.map((m) => ({ data: `${m}-01`, valor: eventos.filter((e) => e.mes === m && normalizarTexto(e.rotulo) === normalizarTexto(t.rotulo)).length })),
+            }));
+            return (
+              <div style={{ marginTop: 12 }}>
+                <div style={{ fontSize: 11.5, color: "#8E8F96", marginBottom: 8 }}>Quantas vezes por mês (os 6 mais usados).</div>
+                <LinhasMulti series={series} formatar={(n) => `${Math.round(n)}×`} menorMelhor={false} rotuloX={(d) => `${MESES_ABREV[Number(d.slice(5, 7)) - 1]}/${d.slice(2, 4)}`} />
+              </div>
+            );
+          })() : (<>
+          {visiveis.map((l, idx) => (
+            <div key={l.rotulo} onClick={() => { setItemAberto(normalizarTexto(l.rotulo)); setDestinoTxt(""); }} style={{ marginTop: 10, cursor: "pointer" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <span style={{ width: 18, fontSize: 11, color: "#8E8F96", fontWeight: 700 }}>{idx + 1}º</span>
+                <span style={{ flex: 1, minWidth: 0, fontSize: 13, color: "#F1EFE9", fontWeight: 700 }}>{l.rotulo}</span>
+                <span style={{ fontSize: 13, fontWeight: 800, color: "#E4DE00" }}>{l.n}×</span>
+                <ChevronRight size={14} color="#8E8F96" />
+              </div>
+              <div style={{ height: 7, background: "#26272B", borderRadius: 4, marginTop: 5, overflow: "hidden" }}>
+                <div style={{ width: `${(l.n / max) * 100}%`, height: "100%", background: "#E4DE00" }} />
+              </div>
+            </div>
+          ))}
+          {linhas.length > 10 && (
+            <button onClick={() => setVerTodos(!verTodos)} style={{ marginTop: 12, background: "none", border: "none", color: "#E4DE00", fontSize: 12.5, fontWeight: 700, cursor: "pointer", padding: 0 }}>
+              {verTodos ? "Ver só os 10 primeiros" : `Ver todos (${linhas.length})`}
+            </button>
+          )}
+          </>)}
+        </>
+      )}
+
+      {(() => {
+        const ocorr = itemAberto ? base.filter((e) => normalizarTexto(e.rotulo) === itemAberto).sort((x, y) => x.data.localeCompare(y.data)) : [];
+        if (!itemAberto) return null;
+        const nome = ocorr[0] ? ocorr[0].rotulo : itemAberto;
+        const diaSem = (iso) => ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"][new Date(iso + "T12:00:00").getDay()];
+        const rotulosAtuais = [...new Set(eventos.map((e) => e.rotulo))].sort((x, y) => x.localeCompare(y, "pt-BR"));
+        return (
+          <Sheet title={nome} onClose={() => setItemAberto(null)}>
+            <div style={{ fontSize: 13, color: "#B9BABF", marginBottom: 14 }}>
+              <b style={{ color: "#E4DE00" }}>{tipo === "aptidao" ? `${ocorr.length} dia${ocorr.length === 1 ? "" : "s"}` : `${ocorr.length}×`}</b> {mesAtual ? `em ${rotuloMes(mesAtual)}` : "em todos os meses"}. Abaixo estão os dias.
+              {tipo === "exercicio" ? " Se a aptidão de um dia estiver errada, corrija ali mesmo." : " Cada dia conta uma vez, mesmo com vários exercícios dessa aptidão. Para mudar a aptidão de um exercício, escolha a nova."}
+            </div>
+            {ocorr.length === 0 && <div style={{ fontSize: 13, color: "#8E8F96" }}>Nenhuma ocorrência neste filtro.</div>}
+            {tipo === "aptidao" ? ocorr.map((o) => (
+              <div key={`${o.data}-${o.progId}`} style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 10, padding: "10px 12px", marginBottom: 8 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
+                  <span style={{ fontSize: 13.5, fontWeight: 800, color: "#F1EFE9" }}>{diaSem(o.data)} · {o.data.slice(8, 10)}/{o.data.slice(5, 7)}/{o.data.slice(0, 4)}</span>
+                  {o.progNome && <span style={{ fontSize: 11, color: "#8E8F96", textAlign: "right" }}>{o.progNome}</span>}
+                </div>
+                <div style={{ fontSize: 11, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.06em", margin: "8px 0 4px" }}>EXERCÍCIOS ({(o.exercicios || []).length})</div>
+                {(o.exercicios || []).map((e, k) => (
+                  <div key={k} style={{ borderTop: k ? "1px solid #2A2B30" : "none", padding: "8px 0 2px" }}>
+                    <div style={{ fontSize: 14.5, fontWeight: 700, color: "#E6E4DE" }}>{e.nome}</div>
+                    <div style={{ marginTop: 6 }}><ObjetivoSelect valor={e.objetivo} onChange={(v) => onCorrigir && onCorrigir(e, v)} /></div>
+                  </div>
+                ))}
+              </div>
+            )) : ocorr.map((o) => (
+              <div key={`${o.progId}-${o.diaIdx}-${o.exIdx}`} style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 10, padding: "10px 12px", marginBottom: 8 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 8, alignItems: "baseline" }}>
+                  <span style={{ fontSize: 13.5, fontWeight: 800, color: "#F1EFE9" }}>{diaSem(o.data)} · {o.data.slice(8, 10)}/{o.data.slice(5, 7)}/{o.data.slice(0, 4)}</span>
+                  {o.progNome && <span style={{ fontSize: 11, color: "#8E8F96", textAlign: "right" }}>{o.progNome}</span>}
+                </div>
+                {tipo === "aptidao" && <div style={{ fontSize: 14, color: "#E6E4DE", marginTop: 6 }}>{o.nome}</div>}
+                {tipo === "exercicio" && o.nome && normalizarTexto(o.nome) !== normalizarTexto(o.rotulo) && <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 4 }}>escrito como: {o.nome}</div>}
+                <div style={{ fontSize: 11, color: "#8E8F96", margin: "8px 0 4px" }}>Aptidão desenvolvida neste dia:</div>
+                <ObjetivoSelect valor={o.objetivo} onChange={(v) => onCorrigir && onCorrigir(o, v)} />
+              </div>
+            ))}
+            <div style={{ fontSize: 12, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.1em", margin: "20px 0 8px" }}>LIMPAR ESTE ITEM DO GRÁFICO</div>
+            <Field label="Passar a contar junto com outro nome (unir)">
+              <TextInput list="gr-nomes" value={destinoTxt} onChange={(e) => setDestinoTxt(e.target.value)} placeholder="Digite ou escolha o nome que deve valer" />
+              <datalist id="gr-nomes">{rotulosAtuais.filter((r) => normalizarTexto(r) !== itemAberto).map((r) => <option key={r} value={r} />)}</datalist>
+            </Field>
+            <div style={{ display: "flex", gap: 8 }}>
+              <PrimaryButton onClick={() => { if (destinoTxt.trim() && onAjustar) { onAjustar(tipo, nome, "renomear", destinoTxt.trim()); setItemAberto(null); } }} style={{ flex: 1 }}><Lock size={13} /> Renomear / unir</PrimaryButton>
+              <GhostButton onClick={() => { if (onAjustar) { onAjustar(tipo, nome, "ocultar", ""); setItemAberto(null); } }} style={{ flex: 1, color: "#FF8A3D", borderColor: "#FF8A3D66" }}><Lock size={13} /> Tirar do gráfico</GhostButton>
+            </div>
+            <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 10, lineHeight: 1.5 }}>Isso só limpa o gráfico: as programações continuam como estão. Dá para desfazer em "Ajustar nomes".</div>
+          </Sheet>
+        );
+      })()}
+
+      {gerenciar && (
+        <Sheet title="Ajustar nomes do gráfico" onClose={() => setGerenciar(false)}>
+          <div style={{ fontSize: 13, color: "#B9BABF", lineHeight: 1.55, marginBottom: 14 }}>
+            Itens tirados do gráfico ou renomeados aparecem aqui. Para limpar um novo item, toque nele no gráfico.
+            {ocultos > 0 && <> No momento, <b style={{ color: "#F1EFE9" }}>{ocultos}</b> ocorrência{ocultos === 1 ? "" : "s"} {ocultos === 1 ? "está" : "estão"} fora da conta.</>}
+          </div>
+          {Object.values(ajustes).filter((x) => x.tipo === tipo).length === 0 && <div style={{ fontSize: 13, color: "#8E8F96" }}>Nenhum ajuste feito ainda.</div>}
+          {Object.values(ajustes).filter((x) => x.tipo === tipo).sort((x, y) => x.original.localeCompare(y.original, "pt-BR")).map((x) => (
+            <div key={x.chave} style={{ display: "flex", alignItems: "center", gap: 10, background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 10, padding: "10px 12px", marginBottom: 8 }}>
+              <div style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: "#F1EFE9" }}>
+                <b>{x.original}</b>
+                <div style={{ fontSize: 12, color: x.acao === "ocultar" ? "#FF8A3D" : "#E4DE00", marginTop: 2 }}>{x.acao === "ocultar" ? "fora do gráfico" : `conta como "${x.destino}"`}</div>
+              </div>
+              <GhostButton onClick={() => onDesfazer && onDesfazer(x.chave)} style={{ padding: "6px 12px", fontSize: 12.5 }}><Lock size={11} /> Desfazer</GhostButton>
+            </div>
+          ))}
+        </Sheet>
+      )}
+    </div>
+  );
+}
+
+// Os dois gráficos: exercícios mais usados e aptidão mais trabalhada
+function GraficosProgramacao({ programacoes, biblioteca = [], senha, onProgramacaoAtualizada, onToast }) {
+  const { pedir, Modal } = useSenhaGate(senha);
+  const [ajustes, setAjustes] = useState({});
+  useEffect(() => { (async () => setAjustes(await fetchGraficoAjustes()))(); }, []);
+
+  // nomes parecidos (apelidos) contam como o exercício principal
+  const canon = {};
+  biblioteca.forEach((b) => variantesDe(b).forEach((v) => { const k = limparNome(v); if (k) canon[k] = b.nome; }));
+  const ocorr = [];
+  let semData = 0;
+  programacoes.forEach((p) => {
+    const ref = dataRefProgramacao(p);
+    if (!ref) { semData++; return; }
+    const segunda = parseDataLocal(segundaDe(dataISOLocal(ref)));
+    p.dias.forEach((d, i) => {
+      // cada exercício conta no mês do DIA em que foi programado (semana que cruza dois meses é dividida)
+      const dia = new Date(segunda.getFullYear(), segunda.getMonth(), segunda.getDate() + i);
+      const data = dataISOLocal(dia);
+      const mes = data.slice(0, 7);
+      exerciciosDoDia(d).forEach((e, k) => {
+        const nome = (e.nome || "").trim();
+        ocorr.push({ progId: p.id, progNome: p.nome || "", diaIdx: i, exIdx: k, data, mes, nome, objetivo: (e.objetivo || "").trim(), canon: nome ? canon[limparNome(nome)] || nome : "" });
+      });
+    });
+  });
+  let ocultosEx = 0, ocultosAp = 0;
+  const evExercicios = [];
+  const aptBrutas = []; // uma por exercício; depois agrupamos por aptidão + dia
+  ocorr.forEach((o) => {
+    if (o.nome) {
+      const r = aplicarAjusteGrafico(ajustes, "exercicio", o.canon);
+      if (r) evExercicios.push({ ...o, rotulo: r }); else ocultosEx++;
+    }
+    if (o.objetivo) {
+      const r = aplicarAjusteGrafico(ajustes, "aptidao", o.objetivo);
+      if (r) aptBrutas.push({ ...o, rotulo: r }); else ocultosAp++;
+    }
+  });
+  // Aptidão trabalhada no dia conta só 1 vez, mesmo com vários exercícios da mesma aptidão (ex.: 3 de força = 1)
+  const porDiaApt = new Map();
+  aptBrutas.forEach((o) => {
+    const k = `${o.data}|${normalizarTexto(o.rotulo)}`;
+    if (!porDiaApt.has(k)) porDiaApt.set(k, { ...o, exercicios: [] });
+    porDiaApt.get(k).exercicios.push({ progId: o.progId, progNome: o.progNome, diaIdx: o.diaIdx, exIdx: o.exIdx, nome: o.nome, objetivo: o.objetivo });
+  });
+  const evAptidoes = [...porDiaApt.values()];
+  const leitura = `${programacoes.length - semData} de ${programacoes.length} programações lidas${semData ? ` · ${semData} sem data (fora da conta)` : ""}`;
+
+  const ajustar = (tipo, original, acao, destino) => pedir(async () => {
+    const r = await salvarGraficoAjusteDb(tipo, original, acao, destino);
+    if (!r) { if (onToast) onToast("Não consegui salvar: rode o grafico_ajustes.sql no Supabase"); return; }
+    setAjustes((prev) => ({ ...prev, [r.chave]: r }));
+    if (onToast) onToast(acao === "ocultar" ? "Tirado do gráfico" : `Agora conta como "${destino}"`);
+  });
+  const desfazer = (chave) => pedir(async () => {
+    const ok = await removerGraficoAjusteDb(chave);
+    if (!ok) { if (onToast) onToast("Não consegui desfazer"); return; }
+    setAjustes((prev) => { const c = { ...prev }; delete c[chave]; return c; });
+    if (onToast) onToast("Ajuste desfeito");
+  });
+  // corrige a aptidão (objetivo) de UM exercício em UM dia, direto na programação da semana
+  const corrigir = (o, novoObjetivo) => pedir(async () => {
+    const prog = programacoes.find((p) => p.id === o.progId);
+    if (!prog) return;
+    const nova = { ...prog, dias: prog.dias.map((d, i) => (i !== o.diaIdx ? d : { ...d, exercicios: exerciciosDoDia(d).map((e, k) => (k === o.exIdx ? { ...e, objetivo: novoObjetivo } : e)) })) };
+    const salva = await atualizarProgramacaoDb(prog.id, nova);
+    if (!salva) { if (onToast) onToast("Não consegui salvar a correção"); return; }
+    if (onProgramacaoAtualizada) onProgramacaoAtualizada(salva.id ? salva : { ...nova });
+    if (onToast) onToast("Aptidão corrigida nesse dia");
+  });
+
+  return (
+    <>
+      <GraficoRanking
+        titulo="EXERCÍCIOS MAIS UTILIZADOS"
+        ajuda="Quantas vezes cada exercício apareceu nas programações. Veja tudo junto ou escolha um mês."
+        eventos={evExercicios}
+        unidade="exercícios"
+        leitura={leitura}
+        tipo="exercicio"
+        ajustes={ajustes}
+        onAjustar={ajustar}
+        onDesfazer={desfazer}
+        onCorrigir={corrigir}
+        ocultos={ocultosEx}
+      />
+      <GraficoRanking
+        titulo="APTIDÃO MAIS DESENVOLVIDA"
+        ajuda="Em quantos dias cada aptidão foi trabalhada. Vários exercícios da mesma aptidão no mesmo dia contam 1 vez só."
+        eventos={evAptidoes}
+        unidade="marcações"
+        leitura={leitura}
+        tipo="aptidao"
+        ajustes={ajustes}
+        onAjustar={ajustar}
+        onDesfazer={desfazer}
+        onCorrigir={corrigir}
+        ocultos={ocultosAp}
+      />
+      {Modal}
+    </>
+  );
+}
+
+// Pasta fixa de estudos: fonte, título, resumo (aparece sempre ao tocar) e descrição completa
+function EstudosPasta({ senha, onVoltar, onToast }) {
+  const [lista, setLista] = useState(null); // null = carregando
+  const [erroCarga, setErroCarga] = useState(false);
+  const [busca, setBusca] = useState("");
+  const [filtroFonte, setFiltroFonte] = useState("");
+  const [abertoId, setAbertoId] = useState(null);
+  const [descAbertaId, setDescAbertaId] = useState(null);
+  const [sheetAberto, setSheetAberto] = useState(false);
+  const [editando, setEditando] = useState(null);
+  const [form, setForm] = useState(estudoVazio());
+  const [salvando, setSalvando] = useState(false);
+  const [erro, setErro] = useState("");
+
+  const carregar = useCallback(async () => {
+    const r = await listarEstudosDb(senha);
+    if (r === null) { setErroCarga(true); setLista([]); return; }
+    setErroCarga(false);
+    setLista(r);
+  }, [senha]);
+  useEffect(() => { carregar(); }, [carregar]);
+
+  const abrirNovo = () => { setEditando(null); setForm(estudoVazio()); setErro(""); setSheetAberto(true); };
+  const abrirEdicao = (e) => { setEditando(e.id); setForm({ ...e }); setErro(""); setSheetAberto(true); };
+  const salvar = async () => {
+    if (salvando) return;
+    if (!form.titulo.trim()) { setErro("Dê um título ao estudo."); return; }
+    setErro("");
+    setSalvando(true);
+    const r = await salvarEstudoDb(senha, { ...form, titulo: form.titulo.trim(), id: editando });
+    setSalvando(false);
+    if (!r) { setErro("Não foi possível salvar. Rode o SQL dos estudos no Supabase (estudos_ciencia.sql)."); return; }
+    setSheetAberto(false);
+    setAbertoId(r.id);
+    if (onToast) onToast("Estudo salvo");
+    carregar();
+  };
+  const excluir = async (e) => {
+    if (!window.confirm(`Excluir o estudo "${e.titulo}"? Essa ação não pode ser desfeita.`)) return;
+    if (await excluirEstudoDb(senha, e.id)) { setAbertoId(null); if (onToast) onToast("Estudo excluído"); carregar(); }
+    else if (onToast) onToast("Não foi possível excluir");
+  };
+
+  const termo = busca.trim().toLowerCase();
+  const filtrados = (lista || []).filter((e) =>
+    (!filtroFonte || e.fonte === filtroFonte) &&
+    (!termo || [e.titulo, e.fonte, e.resumo, e.descricao].join(" ").toLowerCase().includes(termo)));
+
+  const chip = (ativo) => ({
+    flexShrink: 0, cursor: "pointer", whiteSpace: "nowrap", borderRadius: 999, padding: "6px 12px", fontSize: 12, fontWeight: ativo ? 800 : 600,
+    background: ativo ? "#E4DE00" : "#1C1D20", color: ativo ? "#0A0A0A" : "#B9BABF", border: `1px solid ${ativo ? "#E4DE00" : "#3A3B40"}`,
+  });
+
+  return (
+    <div>
+      <button onClick={onVoltar} style={{ background: "none", border: "none", color: "#E4DE00", fontSize: 13, fontWeight: 700, padding: 0, marginBottom: 8, display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
+        <ArrowLeft size={14} /> Pastas
+      </button>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        <FlaskConical size={20} color="#E4DE00" style={{ flexShrink: 0 }} />
+        <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 18, color: "#FFFFFF", letterSpacing: "0.04em", lineHeight: 1.15 }}>{NOME_PASTA_ESTUDOS}</span>
+      </div>
+      <div style={{ fontSize: 12.5, color: "#9A9A94", margin: "8px 0 14px", lineHeight: 1.45 }}>{DESCRICAO_PASTA_ESTUDOS}</div>
+
+      <PrimaryButton onClick={abrirNovo} style={{ width: "100%", marginBottom: 12 }}><Plus size={16} /> Novo estudo</PrimaryButton>
+
+      <div style={{ position: "relative", marginBottom: 10 }}>
+        <Search size={16} color="#8E8F96" style={{ position: "absolute", left: 12, top: 13 }} />
+        <TextInput value={busca} onChange={(e) => setBusca(e.target.value)} placeholder="Buscar por título, fonte ou conteúdo..." style={{ paddingLeft: 36 }} />
+      </div>
+      <div style={{ display: "flex", gap: 6, overflowX: "auto", marginBottom: 14 }}>
+        <button onClick={() => setFiltroFonte("")} style={chip(filtroFonte === "")}>Todas</button>
+        {FONTES_ESTUDO.map((f) => <button key={f} onClick={() => setFiltroFonte(filtroFonte === f ? "" : f)} style={chip(filtroFonte === f)}>{f}</button>)}
+      </div>
+
+      {lista === null && <Spinner label="Carregando estudos..." />}
+      {erroCarga && (
+        <div style={{ fontSize: 12.5, color: "#FF8A3D", lineHeight: 1.45, marginBottom: 12 }}>
+          Não foi possível carregar os estudos. Confira se o SQL dos estudos foi rodado no Supabase (estudos_ciencia.sql).
+        </div>
+      )}
+      {lista !== null && !erroCarga && filtrados.length === 0 && (
+        <EmptyState text={(lista || []).length === 0 ? "Nenhum estudo ainda. Toque em 'Novo estudo'." : "Nenhum estudo encontrado."} />
+      )}
+
+      {filtrados.map((e) => {
+        const aberto = abertoId === e.id;
+        const resumo = e.resumo.trim() ? { texto: e.resumo.trim(), auto: false } : { texto: trechoDe(e.descricao), auto: true };
+        const descAberta = descAbertaId === e.id;
+        return (
+          <div key={e.id} style={{ background: "#1A1B1E", border: "1px solid #26272B", borderLeft: "3px solid #E4DE00", borderRadius: 12, marginBottom: 10, overflow: "hidden" }}>
+            <button
+              onClick={() => setAbertoId(aberto ? null : e.id)}
+              style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, background: "none", border: "none", cursor: "pointer", padding: "13px 14px", textAlign: "left" }}
+            >
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 15, color: "#FFFFFF", letterSpacing: "0.02em", textTransform: "uppercase", lineHeight: 1.2 }}>{e.titulo}</div>
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6 }}>
+                  <Badge>{e.fonte}</Badge>
+                  {e.atualizadoEm && <span style={{ fontSize: 11, color: "#5f6066" }}>{formatarDataHora(e.atualizadoEm)}</span>}
+                </div>
+              </div>
+              {aberto ? <ChevronUp size={18} color="#8E8F96" /> : <ChevronDown size={18} color="#8E8F96" />}
+            </button>
+
+            {aberto && (
+              <div style={{ padding: "0 14px 14px", borderTop: "1px solid #2E2F34" }}>
+                <div style={{ marginTop: 12, background: "rgba(228,222,0,0.07)", border: "1px solid rgba(228,222,0,0.3)", borderRadius: 10, padding: "10px 12px" }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.08em", textTransform: "uppercase", marginBottom: 4 }}>
+                    Resumo{resumo.auto && resumo.texto ? " (trecho automático)" : ""}
+                  </div>
+                  <div style={{ fontSize: 14, color: "#F1EFE9", lineHeight: 1.55, whiteSpace: "pre-wrap" }}>
+                    {resumo.texto || "Sem resumo ainda. Toque em Editar para escrever um."}
+                  </div>
+                </div>
+                {e.link && (
+                  <a href={e.link} target="_blank" rel="noopener noreferrer" style={{ display: "inline-flex", alignItems: "center", gap: 6, marginTop: 10, color: "#E4DE00", fontSize: 13, fontWeight: 700, textDecoration: "none" }}>
+                    <LinkIcon size={14} /> Abrir fonte
+                  </a>
+                )}
+                {e.descricao.trim() && (
+                  <div style={{ marginTop: 10 }}>
+                    <button onClick={() => setDescAbertaId(descAberta ? null : e.id)} style={{ background: "none", border: "none", color: "#9A9A94", fontSize: 12.5, fontWeight: 700, padding: 0, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 5 }}>
+                      {descAberta ? <ChevronUp size={14} /> : <ChevronDown size={14} />} {descAberta ? "Esconder descrição completa" : "Ver descrição completa"}
+                    </button>
+                    {descAberta && (
+                      <div style={{ marginTop: 8, fontSize: 13.5, color: "#D8D8D3", lineHeight: 1.6, whiteSpace: "pre-wrap" }}>{e.descricao}</div>
+                    )}
+                  </div>
+                )}
+                <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+                  <GhostButton onClick={() => abrirEdicao(e)} style={{ flex: 1, padding: "8px 10px", fontSize: 13 }}><Pencil size={13} /> Editar</GhostButton>
+                  <GhostButton onClick={() => excluir(e)} style={{ flex: 1, padding: "8px 10px", fontSize: 13, color: "#E6483F", borderColor: "#E6483F55" }}><Trash2 size={13} /> Excluir</GhostButton>
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {sheetAberto && (
+        <Sheet title={editando ? "Editar estudo" : "Novo estudo"} onClose={() => setSheetAberto(false)}>
+          <Field label="Fonte">
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {FONTES_ESTUDO.map((f) => <Chip key={f} ativo={form.fonte === f} onClick={() => setForm({ ...form, fonte: f })}>{f}</Chip>)}
+            </div>
+          </Field>
+          <Field label="Título">
+            <TextInput value={form.titulo} onChange={(e) => setForm({ ...form, titulo: e.target.value })} placeholder="Ex: Treino concorrente: força + endurance" />
+          </Field>
+          <Field label="Link da fonte (opcional)">
+            <TextInput value={form.link} onChange={(e) => setForm({ ...form, link: e.target.value })} placeholder="https://..." inputMode="url" autoCapitalize="none" />
+          </Field>
+          <Field label="Espaço para descrever">
+            <AutoTextArea value={form.descricao} onChange={(e) => setForm({ ...form, descricao: e.target.value })} placeholder="Cole aqui o conteúdo, os pontos principais, anotações..." style={{ minHeight: 160 }} />
+          </Field>
+          <Field label="Resumo (aparece sempre ao tocar no estudo)">
+            <AutoTextArea value={form.resumo} onChange={(e) => setForm({ ...form, resumo: e.target.value })} placeholder="O essencial em poucas linhas. Se deixar vazio, o app mostra um trecho do começo da descrição." style={{ minHeight: 90 }} />
+          </Field>
+          {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginBottom: 12, lineHeight: 1.4 }}>{erro}</div>}
+          <div style={{ display: "flex", gap: 10 }}>
+            <GhostButton onClick={() => setSheetAberto(false)} style={{ flex: 1 }}>Cancelar</GhostButton>
+            <PrimaryButton onClick={salvar} disabled={salvando} style={{ flex: 1.4 }}>
+              <Save size={16} /> {salvando ? "Salvando..." : "Salvar estudo"}
+            </PrimaryButton>
+          </div>
+        </Sheet>
+      )}
+    </div>
+  );
+}
+
+function ProgramacaoSemanalTab({ senha, onToast }) {
+  const [programacoes, setProgramacoes] = useState([]);
+  const [biblioteca, setBiblioteca] = useState([]);
+  const [carregando, setCarregando] = useState(true);
+  const [busca, setBusca] = useState("");
+  const [sheetAberto, setSheetAberto] = useState(false);
+  const [editando, setEditando] = useState(null);
+  const [salvando, setSalvando] = useState(false);
+  const [erro, setErro] = useState("");
+  const [expandidoId, setExpandidoId] = useState(null);
+  const [mostrarPassadas, setMostrarPassadas] = useState(false);
+  const [pastaAberta, setPastaAberta] = useState(null); // null = lista de pastas
+  const [estudosAberto, setEstudosAberto] = useState(false); // pasta fixa de estudos
+  const [pastasCfg, setPastasCfg] = useState({}); // chave da pasta -> "aberta" | "senha"
+  const { pedir, Modal } = useSenhaGate(senha);
+
+  const carregar = useCallback(async () => {
+    setCarregando(true);
+    const [progs, exs, cfg] = await Promise.all([fetchProgramacoes(), fetchExercicios(), fetchPastasConfig()]);
+    setProgramacoes(progs);
+    setBiblioteca(exs);
+    setPastasCfg(cfg);
+    setCarregando(false);
+  }, []);
+
+  useEffect(() => { carregar(); }, [carregar]);
+
+  const abrirNovo = () => pedir(() => { setEditando(null); setErro(""); setSheetAberto(true); });
+  const abrirEdicao = (item) => pedir(() => { setEditando(item.id); setErro(""); setSheetAberto(true); });
+  const excluir = (id) => pedir(async () => {
+    await excluirProgramacaoDb(id);
+    setProgramacoes((prev) => prev.filter((p) => p.id !== id));
+  });
+  const salvar = async (form) => {
+    if (salvando) return;
+    setSalvando(true);
+    setErro("");
+    const resultado = editando
+      ? await atualizarProgramacaoDb(editando, form)
+      : await inserirProgramacaoDb({ ...form, pasta: pastaAberta === PASTA_CT ? "" : pastaAberta });
+    setSalvando(false);
+    if (!resultado) {
+      setErro("Não consegui salvar no banco. Confirme se a tabela \"programacoes_semanais\" existe no Supabase (rode o supabase-schema.sql).");
+      return;
+    }
+    setSheetAberto(false);
+    setEditando(null);
+    if (!editando && !mesmaPasta(pastaAberta, PASTA_CT) && !resultado.pasta && onToast) {
+      onToast("Salvei, mas a pasta não: rode o SQL das pastas no Supabase (programacao_pastas.sql)");
+    } else if (onToast) {
+      onToast("Programação salva!");
+    }
+    carregar();
+  };
+
+  // Pastas: a padrão (CT) sempre existe; as outras aparecem quando têm ao menos uma semana salva
+  const gruposPastas = {};
+  const garantirPasta = (nome) => {
+    const k = normalizarTexto(nome);
+    if (!gruposPastas[k]) gruposPastas[k] = { chave: k, nome, semanas: 0, exercicios: 0, ultimaRef: null };
+    return gruposPastas[k];
+  };
+  garantirPasta(PASTA_CT);
+  programacoes.forEach((p) => {
+    const g = garantirPasta(pastaDe(p));
+    g.semanas++;
+    g.exercicios += p.dias.reduce((n, d) => n + exerciciosDoDia(d).length, 0);
+    const ref = dataRefProgramacao(p);
+    if (ref && (!g.ultimaRef || ref > g.ultimaRef)) g.ultimaRef = ref;
+  });
+  const pastas = Object.values(gruposPastas).sort((x, y) =>
+    x.nome === PASTA_CT ? -1 : y.nome === PASTA_CT ? 1 : x.nome.localeCompare(y.nome, "pt-BR"));
+
+  const novaPasta = () => {
+    const nome = (window.prompt("Nome da nova pasta (ex: Treino pessoal, Academia X, João):") || "").trim();
+    if (!nome) return;
+    if (mesmaPasta(nome, NOME_PASTA_ESTUDOS)) { pedir(() => setEstudosAberto(true)); return; }
+    const existente = pastas.find((pt) => mesmaPasta(pt.nome, nome));
+    setPastaAberta(existente ? existente.nome : nome);
+    if (!existente) abrirNovo(); // já abre a primeira semana da pasta nova
+  };
+  // CT é aberta por padrão; as demais pastas pedem senha por padrão (dá para trocar em cada pasta)
+  const acessoDe = (nome) => pastasCfg[normalizarTexto(nome)] || (mesmaPasta(nome, PASTA_CT) ? "aberta" : "senha");
+  const entrarPasta = (nome) => {
+    if (acessoDe(nome) === "senha") pedir(() => setPastaAberta(nome));
+    else setPastaAberta(nome);
+  };
+  const definirAcesso = (nome, acesso) => pedir(async () => {
+    if (acessoDe(nome) === acesso) return;
+    const ok = await salvarPastaConfigDb(nome, acesso);
+    setPastasCfg((p) => ({ ...p, [normalizarTexto(nome)]: acesso }));
+    if (onToast) onToast(ok ? (acesso === "aberta" ? "Pasta aberta para todos" : "Pasta protegida por senha") : "Não consegui salvar no banco: rode o pastas_config.sql");
+  });
+  const sairDaPasta = () => { setPastaAberta(null); setBusca(""); setExpandidoId(null); setMostrarPassadas(false); };
+
+  const daPasta = pastaAberta ? programacoes.filter((p) => mesmaPasta(pastaDe(p), pastaAberta)) : [];
+  const apagarPasta = () => pedir(async () => {
+    const n = daPasta.length;
+    if (!window.confirm(`Apagar a pasta "${pastaAberta}"${n ? ` e as ${n} semana${n === 1 ? "" : "s"} dentro dela` : ""}? Essa ação não pode ser desfeita.`)) return;
+    await excluirPastaDb(pastaAberta, daPasta.map((p) => p.id));
+    setPastasCfg((p) => { const c = { ...p }; delete c[normalizarTexto(pastaAberta)]; return c; });
+    sairDaPasta();
+    await carregar();
+    if (onToast) onToast("Pasta apagada");
+  });
+  const buscaAtiva = busca.trim().length > 0;
+  const filtradas = buscaAtiva
+    ? daPasta.filter((p) => (p.nome || "").toLowerCase().includes(busca.trim().toLowerCase()))
+    : daPasta;
+
+  // Só a semana mais recente da pasta fica aberta para todos; as demais pedem senha
+  const primeiraId = [...daPasta].sort((x, y) => (dataRefProgramacao(y) || 0) - (dataRefProgramacao(x) || 0))[0]?.id || null;
+  const [autoAbertaPasta, setAutoAbertaPasta] = useState("");
+  useEffect(() => {
+    if (pastaAberta && primeiraId && autoAbertaPasta !== pastaAberta) {
+      setExpandidoId(primeiraId);
+      setAutoAbertaPasta(pastaAberta);
+    }
+  }, [pastaAberta, primeiraId, autoAbertaPasta]);
+
+  // Ao escolher um exercício, já sugere o último objetivo que você usou para ele
+  const mapaObjetivos = {};
+  [...programacoes]
+    .sort((x, y) => (dataRefProgramacao(x) || 0) - (dataRefProgramacao(y) || 0))
+    .forEach((p) => p.dias.forEach((d) => exerciciosDoDia(d).forEach((e) => {
+      if (e.objetivo) mapaObjetivos[normalizarTexto(e.nome)] = e.objetivo;
+    })));
+  const objetivoSugerido = (nome) => mapaObjetivos[normalizarTexto(nome)] || "";
+
+  // Semanas que já terminaram ficam recolhidas, abaixo do gráfico (destaque nunca é recolhido)
+  const hoje0 = new Date();
+  hoje0.setHours(0, 0, 0, 0);
+  const ehPassada = (p) => {
+    if (p.encerrada) return true; // encerrada à mão
+    if (p.destaque) return false;
+    const ref = dataRefProgramacao(p);
+    if (!ref) return false;
+    return new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() + 6) < hoje0;
+  };
+  const encerrarSemana = async (p) => {
+    const ok = await definirEncerradaDb(p.id, true);
+    if (!ok) { if (onToast) onToast("Não consegui encerrar: rode o ajustes_semana_e_sugestoes.sql no Supabase"); return; }
+    setProgramacoes((prev) => prev.map((x) => (x.id === p.id ? { ...x, encerrada: true } : x)));
+    setExpandidoId(null);
+    if (onToast) onToast("Semana encerrada. Está em \"Semanas anteriores\".");
+  };
+  const reabrirSemana = async (p) => {
+    const ok = await definirEncerradaDb(p.id, false);
+    if (!ok) { if (onToast) onToast("Não consegui reabrir a semana"); return; }
+    setProgramacoes((prev) => prev.map((x) => (x.id === p.id ? { ...x, encerrada: false } : x)));
+    if (onToast) onToast("Semana reaberta");
+  };
+  const atuais = filtradas.filter((p) => !ehPassada(p));
+  const passadas = filtradas.filter(ehPassada).sort((x, y) => dataRefProgramacao(y) - dataRefProgramacao(x));
+  const passadasAbertas = mostrarPassadas || buscaAtiva;
+  const renderCard = (item) => (
+    <ProgramacaoCard
+      key={item.id}
+      item={item}
+      expandido={expandidoId === item.id}
+      onToggle={() => setExpandidoId(expandidoId === item.id ? null : item.id)}
+      onEditar={abrirEdicao}
+      onExcluir={excluir}
+      livre={item.id === primeiraId}
+      senha={senha}
+      podeEncerrar={!ehPassada(item)}
+      onEncerrar={encerrarSemana}
+      onReabrir={reabrirSemana}
+    />
+  );
+
+  if (estudosAberto) {
+    return <EstudosPasta senha={senha} onVoltar={() => setEstudosAberto(false)} onToast={onToast} />;
+  }
+
+  if (pastaAberta === null) {
+    return (
+      <div>
+        <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 22, color: "#E4DE00", letterSpacing: "0.04em" }}>PROGRAMAÇÕES</div>
+        <div style={{ fontSize: 12, color: "#8E8F96", margin: "4px 0 14px", lineHeight: 1.4 }}>
+          Cada pasta tem suas próprias semanas e seus gráficos de exercícios e aptidões.
+        </div>
+        {carregando ? (
+          <Spinner label="Carregando pastas..." />
+        ) : (
+          <>
+            {pastas.map((pt) => (
+              <button
+                key={pt.chave}
+                onClick={() => entrarPasta(pt.nome)}
+                style={{
+                  width: "100%", display: "flex", alignItems: "center", gap: 12, textAlign: "left", cursor: "pointer",
+                  background: "#1A1B1E", border: "1px solid #26272B", borderLeft: "3px solid #E4DE00", borderRadius: 12,
+                  padding: "14px 14px", marginBottom: 10,
+                }}
+              >
+                <div style={{ width: 42, height: 42, borderRadius: 10, background: "rgba(228,222,0,0.12)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                  <Folder size={22} color="#E4DE00" />
+                </div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF", letterSpacing: "0.03em", textTransform: "uppercase" }}>{pt.nome}</div>
+                  <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 4 }}>
+                    {pt.semanas} semana{pt.semanas === 1 ? "" : "s"} · {pt.exercicios} exercício{pt.exercicios === 1 ? "" : "s"}
+                    {pt.ultimaRef ? ` · última: ${formatarDiaMes(pt.ultimaRef)}` : ""}
+                  </div>
+                  <div style={{ fontSize: 11.5, marginTop: 6, display: "inline-flex", alignItems: "center", gap: 5, color: acessoDe(pt.nome) === "senha" ? "#FF8A3D" : "#4CAF6D", fontWeight: 700 }}>
+                    {acessoDe(pt.nome) === "senha" ? <Lock size={12} /> : <Unlock size={12} />}
+                    {acessoDe(pt.nome) === "senha" ? "Com senha" : "Aberta para todos"}
+                  </div>
+                </div>
+                <ChevronRight size={18} color="#8E8F96" />
+              </button>
+            ))}
+            {/* Pasta HYBRID CANTIL: link + código único, só essa área */}
+            <PastaHybridCard senha={senha} pedir={pedir} onToast={onToast} />
+            {/* Pasta fixa (não é uma programação): estudos e ciência, protegida por senha */}
+            <button
+              onClick={() => pedir(() => setEstudosAberto(true))}
+              style={{
+                width: "100%", display: "flex", alignItems: "center", gap: 12, textAlign: "left", cursor: "pointer",
+                background: "#1A1B1E", border: "1px solid #26272B", borderLeft: "3px solid #E4DE00", borderRadius: 12,
+                padding: "14px 14px", marginBottom: 10,
+              }}
+            >
+              <div style={{ width: 42, height: 42, borderRadius: 10, background: "rgba(228,222,0,0.12)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+                <FlaskConical size={22} color="#E4DE00" />
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 15, color: "#FFFFFF", letterSpacing: "0.03em", lineHeight: 1.2 }}>{NOME_PASTA_ESTUDOS}</div>
+                <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 5, lineHeight: 1.4 }}>{DESCRICAO_PASTA_ESTUDOS}</div>
+              </div>
+              <Lock size={14} color="#8E8F96" style={{ flexShrink: 0 }} />
+            </button>
+            <button
+              onClick={novaPasta}
+              style={{
+                width: "100%", display: "flex", alignItems: "center", justifyContent: "center", gap: 8, cursor: "pointer",
+                background: "none", border: "1px dashed #3A3B40", borderRadius: 12, padding: "14px", color: "#9A9A94", fontSize: 13.5, fontWeight: 600,
+              }}
+            >
+              <Plus size={16} /> Nova pasta (outra pessoa ou lugar)
+            </button>
+          </>
+        )}
+        {Modal}
+      </div>
+    );
+  }
+
+  return (
+    <div>
+      <button onClick={sairDaPasta} style={{ background: "none", border: "none", color: "#E4DE00", fontSize: 13, fontWeight: 700, padding: 0, marginBottom: 8, display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
+        <ArrowLeft size={14} /> Pastas
+      </button>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+        <Folder size={20} color="#E4DE00" />
+        <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 20, color: "#FFFFFF", letterSpacing: "0.04em", textTransform: "uppercase" }}>{pastaAberta}</span>
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 6, flexWrap: "wrap", margin: "4px 0 12px" }}>
+        <span style={{ fontSize: 12, color: "#A9AAB1", fontWeight: 700 }}>Acesso:</span>
+        {[["aberta", "Aberta", Unlock], ["senha", "Com senha", Lock]].map(([v, l, Ic]) => {
+          const ativo = acessoDe(pastaAberta) === v;
+          return (
+            <button key={v} onClick={() => definirAcesso(pastaAberta, v)} style={{
+              display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer", borderRadius: 999, padding: "5px 12px", fontSize: 12.5,
+              fontWeight: ativo ? 800 : 600, background: ativo ? "#E4DE00" : "#1C1D20", color: ativo ? "#0A0A0A" : "#B9BABF", border: `1px solid ${ativo ? "#E4DE00" : "#3A3B40"}`,
+            }}><Ic size={12} /> {l}</button>
+          );
+        })}
+        {!mesmaPasta(pastaAberta, PASTA_CT) && (
+          <button onClick={apagarPasta} style={{ marginLeft: "auto", display: "inline-flex", alignItems: "center", gap: 5, cursor: "pointer", background: "none", border: "1px solid #E6483F55", color: "#E6483F", borderRadius: 999, padding: "5px 12px", fontSize: 12.5, fontWeight: 700 }}>
+            <Trash2 size={12} /> Apagar pasta
+          </button>
+        )}
+      </div>
+      {(() => {
+        const w = semanaDoAno();
+        return (
+          <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#E4DE00", letterSpacing: "0.04em", marginBottom: 10 }}>
+            SEMANA {w.semana}/{w.total}
+          </div>
+        );
+      })()}
+      {daPasta.length === 0 && !mesmaPasta(pastaAberta, PASTA_CT) && (
+        <div style={{ fontSize: 12, color: "#FF8A3D", marginBottom: 10, lineHeight: 1.4 }}>
+          Pasta nova. Ela só é guardada depois que você salvar a primeira semana.
+        </div>
+      )}
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+        <div style={{ fontSize: 12, color: "#8E8F96", display: "flex", alignItems: "center", gap: 5 }}>
+          <Lock size={12} /> Detalhes protegidos por senha
+        </div>
+        <PrimaryButton onClick={abrirNovo}><Plus size={15} /> Nova programação</PrimaryButton>
+      </div>
+      <div style={{ height: 12 }} />
+
+      <div style={{ position: "relative", marginBottom: 14 }}>
+        <Search size={15} style={{ position: "absolute", left: 10, top: 12, color: "#8E8F96" }} />
+        <TextInput
+          placeholder="Buscar por nome..."
+          value={busca}
+          onChange={(e) => setBusca(e.target.value)}
+          style={{ paddingLeft: 32 }}
+        />
+      </div>
+
+      {carregando ? (
+        <Spinner label="Carregando programações..." />
+      ) : (
+        <>
+          {filtradas.length === 0 && (
+            <EmptyState text={buscaAtiva ? "Nenhuma programação encontrada." : "Nenhuma programação criada ainda. Toque em 'Nova programação'."} />
+          )}
+          {filtradas.length > 0 && atuais.length === 0 && (
+            <div style={{ fontSize: 12.5, color: "#8E8F96", marginBottom: 6 }}>
+              Nenhuma programação para esta semana. Toque em "Nova programação".
+            </div>
+          )}
+          {atuais.map(renderCard)}
+          <GraficosProgramacao programacoes={daPasta} biblioteca={biblioteca} senha={senha} onProgramacaoAtualizada={(p) => setProgramacoes((prev) => prev.map((x) => (x.id === p.id ? p : x)))} onToast={onToast} />
+
+          {passadas.length > 0 && (
+            <div style={{ marginTop: 18 }}>
+              <button
+                onClick={() => setMostrarPassadas(!mostrarPassadas)}
+                style={{
+                  width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", cursor: "pointer",
+                  background: "#1C1D20", color: "#B9BABF", border: "1px solid #2E2F34", borderRadius: 10,
+                  padding: "12px 14px", fontSize: 13.5, fontWeight: 700,
+                }}
+              >
+                <span style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <CalendarDays size={16} color="#8E8F96" /> Semanas anteriores ({passadas.length})
+                </span>
+                {passadasAbertas ? <ChevronUp size={18} color="#8E8F96" /> : <ChevronDown size={18} color="#8E8F96" />}
+              </button>
+              {passadasAbertas && <div style={{ marginTop: 10 }}>{passadas.map(renderCard)}</div>}
+            </div>
+          )}
+        </>
+      )}
+
+      {Modal}
+
+      {sheetAberto && (
+        <Sheet title={editando ? "Editar programação" : "Nova programação"} onClose={() => { setSheetAberto(false); setEditando(null); }}>
+          <ProgramacaoForm
+            inicial={editando ? programacoes.find((p) => p.id === editando) : null}
+            biblioteca={biblioteca}
+            objetivoSugerido={objetivoSugerido}
+            onSalvar={salvar}
+            onCancelar={() => { setSheetAberto(false); setEditando(null); }}
+            salvando={salvando}
+          />
+          {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginTop: 10 }}>{erro}</div>}
+        </Sheet>
+      )}
+    </div>
+  );
+}
+
+/* =================================================================
+   TELA SOMENTE-LEITURA DE PROTOCOLO (aberta via link compartilhado)
+================================================================= */
+
+function ViewOnlyNoticia({ id, onVoltar }) {
+  const [ap, setAp] = useState(null);
+  const [carregando, setCarregando] = useState(true);
+  const [copiado, setCopiado] = useState(false);
+  useEffect(() => {
+    (async () => { setAp(await fetchApresentacaoById(id)); setCarregando(false); })();
+  }, [id]);
+  const fundo = { background: "#0A0A0A", minHeight: "100vh", fontFamily: "'Inter', sans-serif" };
+  if (!ap || ap.oculta) {
+    return (
+      <div style={{ ...fundo, padding: 20 }}>
+        <style>{FONT_IMPORT}</style>
+        <div style={{ color: "#9A9BA2", textAlign: "center", marginTop: 60, fontSize: 14, lineHeight: 1.6 }}>
+          {carregando ? "Carregando..." : "Esta notícia não está disponível no momento."}
+        </div>
+        {!carregando && <GhostButton onClick={onVoltar} style={{ margin: "20px auto 0" }}><ArrowLeft size={14} /> Ir para o CANTIL</GhostButton>}
+      </div>
+    );
+  }
+  const resumo = ap.resumo || "";
+  const copiar = async () => { setCopiado(await copyToClipboard(window.location.href)); setTimeout(() => setCopiado(false), 1800); };
+  return (
+    <div style={fundo}>
+      <style>{FONT_IMPORT}</style>
+      <div style={{ maxWidth: 520, margin: "0 auto", padding: "20px 16px 60px" }}>
+        {/* Cartão pensado para print: marca, etiqueta, data, título e resumo */}
+        <div style={{ background: "linear-gradient(165deg, #1E1F23, #121315)", border: "1px solid #2E2F35", borderRadius: 18, overflow: "hidden" }}>
+          {ap.imagemUrl && <img src={ap.imagemUrl} alt="" style={{ width: "100%", height: 200, objectFit: "cover", display: "block" }} onError={(e) => { e.target.style.display = "none"; }} />}
+          <div style={{ padding: "22px 20px 22px" }}>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 18 }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <div style={{ width: 28, height: 28, borderRadius: 6, background: "#E4DE00", display: "flex", alignItems: "center", justifyContent: "center" }}><Dumbbell size={16} color="#0A0A0A" /></div>
+                <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF", lineHeight: 1 }}>CANTIL <span style={{ color: "#E4DE00", fontSize: 10, letterSpacing: "0.3em" }}>FITNESS</span></div>
+              </div>
+              {ap.data && <span style={{ fontSize: 12, fontWeight: 700, color: "#E4DE00", letterSpacing: "0.05em" }}>{dataExtensa(ap.data)}</span>}
+            </div>
+            <span style={{ display: "inline-block", background: "#E4DE00", color: "#0A0A0A", fontWeight: 800, fontSize: 11, letterSpacing: "0.08em", padding: "5px 12px", borderRadius: 4, textTransform: "uppercase" }}>{ap.tag || "NOTÍCIA"}</span>
+            <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 30, lineHeight: 1.15, color: "#FFFFFF", marginTop: 14 }}>{tituloLegivel(ap.titulo)}</div>
+            {resumo && <div style={{ fontSize: 17, color: "#D8D9DE", lineHeight: 1.6, marginTop: 14, whiteSpace: "pre-wrap" }}>{resumo}</div>}
+          </div>
+        </div>
+
+        {ap.descricao && ap.descricao.trim() !== resumo.trim() && (
+          <div style={{ marginTop: 22 }}>
+            <div style={{ fontSize: 11, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.1em", marginBottom: 10 }}>TEXTO COMPLETO</div>
+            <div style={{ fontSize: 15.5, color: "#E6E4DE", lineHeight: 1.75, whiteSpace: "pre-wrap" }}>{ap.descricao}</div>
+          </div>
+        )}
+        <div style={{ display: "flex", gap: 10, marginTop: 26 }}>
+          <GhostButton onClick={copiar} style={{ flex: 1 }}>{copiado ? <><Check size={14} /> Link copiado</> : <><Copy size={14} /> Copiar link</>}</GhostButton>
+          <PrimaryButton onClick={onVoltar} style={{ flex: 1 }}>Ir para o CANTIL</PrimaryButton>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ViewOnlyProtocolo({ id, onVoltar }) {
+  const [p, setP] = useState(null);
+  const [carregando, setCarregando] = useState(true);
+
+  useEffect(() => {
+    (async () => {
+      const r = await fetchProtocoloById(id);
+      setP(r);
+      setCarregando(false);
+    })();
+  }, [id]);
+
+  if (!p) {
+    return (
+      <div style={{ background: "#0A0A0A", minHeight: "100vh", padding: 20 }}>
+        <style>{FONT_IMPORT}</style>
+        <div style={{ color: "#9A9A94", textAlign: "center", marginTop: 60, fontSize: 14 }}>
+          {carregando ? "Carregando protocolo..." : "Protocolo não encontrado (o link pode estar errado ou o protocolo foi removido)."}
+        </div>
+        {!carregando && (
+          <GhostButton onClick={onVoltar} style={{ margin: "20px auto 0" }}>
+            <ArrowLeft size={14} /> Ver todos os protocolos
+          </GhostButton>
+        )}
+      </div>
+    );
+  }
+
+  const tags = (p.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
+  return (
+    <div style={{ background: "#0A0A0A", minHeight: "100vh", fontFamily: "'Inter', sans-serif", paddingBottom: 40 }}>
+      <style>{FONT_IMPORT}</style>
+      <div style={{ padding: "20px 16px 10px", borderBottom: "1px solid #222", display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ width: 32, height: 32, borderRadius: 8, background: "#E4DE00", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+          <BookOpen size={18} color="#0A0A0A" />
+        </div>
+        <div>
+          <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF", letterSpacing: "0.03em", lineHeight: 1 }}>CANTIL</div>
+          <div style={{ fontSize: 9, color: "#E4DE00", letterSpacing: "0.35em", marginTop: 2 }}>FITNESS</div>
+        </div>
+        <Badge>somente visualização</Badge>
+      </div>
+
+      <div style={{ padding: "16px 16px 0" }}>
+        <div style={{ background: "#1A1B1E", border: "1px solid #26272B", borderRadius: 12, padding: 16 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            {p.icone && <IconeProtocolo id={p.icone} size={40} />}
+            <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 20, color: "#F1EFE9", textTransform: "uppercase", letterSpacing: "0.03em" }}>
+              {p.titulo || "Protocolo sem título"}
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+            {p.duracao && <Badge>{p.duracao}</Badge>}
+            {p.objetivo && <Badge>{p.objetivo}</Badge>}
+            {tags.map((t) => <Badge key={t}>{t}</Badge>)}
+          </div>
+          {p.resumo && <div style={{ fontSize: 13, color: "#B9BABF", marginTop: 12, lineHeight: 1.5 }}>{p.resumo}</div>}
+          {p.descricao && <div style={{ fontSize: 13, color: "#D8D8D3", whiteSpace: "pre-wrap", marginTop: 14, lineHeight: 1.5 }}>{p.descricao}</div>}
+        </div>
+        <GhostButton onClick={onVoltar} style={{ width: "100%", marginTop: 16 }}>
+          <ArrowLeft size={14} /> Ver todos os protocolos no site
+        </GhostButton>
+      </div>
+    </div>
+  );
+}
+
+
+/* =================================================================
+   AVALIAÇÃO DE APTIDÃO FÍSICA
+   - AvaliacaoHome: botão na tela inicial + acesso (com senha) a perguntas e respostas
+   - AvaliacaoPage: formulário que o aluno preenche (link #/avaliacao)
+================================================================= */
+
+function Chip({ ativo, onClick, children }) {
+  return (
+    <button type="button" onClick={onClick} style={{
+      background: ativo ? "#E4DE00" : "#1C1D20", color: ativo ? "#0A0A0A" : "#B9BABF",
+      border: `1px solid ${ativo ? "#E4DE00" : "#3A3B40"}`, borderRadius: 999, padding: "8px 14px",
+      fontSize: 13, fontWeight: ativo ? 800 : 500, cursor: "pointer",
+    }}>
+      {children}
+    </button>
+  );
+}
+
+function PerguntaCampo({ p, valor, onChange }) {
+  const wrap = { display: "flex", flexWrap: "wrap", gap: 8 };
+  if (p.tipo === "paragrafo") return <TextArea value={valor || ""} onChange={(e) => onChange(e.target.value)} />;
+  if (p.tipo === "numero") return <TextInput type="number" inputMode="decimal" value={valor || ""} onChange={(e) => onChange(e.target.value)} />;
+  if (p.tipo === "data") return <TextInput type="date" value={valor || ""} onChange={(e) => onChange(e.target.value)} />;
+  if (p.tipo === "escolha") {
+    return (
+      <div style={wrap}>
+        {(p.opcoes || []).map((o) => <Chip key={o} ativo={valor === o} onClick={() => onChange(valor === o ? "" : o)}>{o}</Chip>)}
+      </div>
+    );
+  }
+  if (p.tipo === "multipla") {
+    const atual = Array.isArray(valor) ? valor : [];
+    return (
+      <div style={wrap}>
+        {(p.opcoes || []).map((o) => (
+          <Chip key={o} ativo={atual.includes(o)} onClick={() => onChange(atual.includes(o) ? atual.filter((x) => x !== o) : [...atual, o])}>{o}</Chip>
+        ))}
+      </div>
+    );
+  }
+  if (p.tipo === "simnao") {
+    return (
+      <div style={wrap}>
+        {["Sim", "Não"].map((o) => <Chip key={o} ativo={valor === o} onClick={() => onChange(valor === o ? "" : o)}>{o}</Chip>)}
+      </div>
+    );
+  }
+  if (p.tipo === "escala") {
+    return (
+      <div style={wrap}>
+        {Array.from({ length: 11 }, (_, i) => String(i)).map((o) => (
+          <Chip key={o} ativo={valor === o} onClick={() => onChange(valor === o ? "" : o)}>{o}</Chip>
+        ))}
+      </div>
+    );
+  }
+  return <TextInput value={valor || ""} onChange={(e) => onChange(e.target.value)} />;
+}
+
+const respostaVazia = (v) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
+
+function AvaliacaoPage({ onVoltar }) {
+  const [perguntas, setPerguntas] = useState(null);
+  const [nome, setNome] = useState("");
+  const [valores, setValores] = useState({});
+  const [enviando, setEnviando] = useState(false);
+  const [erro, setErro] = useState("");
+  const [enviadoEm, setEnviadoEm] = useState(null);
+  const [termos, setTermos] = useState("");
+  const [aceito, setAceito] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      const c = await fetchAvaliacaoConfig();
+      setPerguntas(c.perguntas);
+      setTermos(c.termos);
+    })();
+  }, []);
+
+  const enviar = async () => {
+    if (enviando) return;
+    if (!nome.trim()) { setErro("Informe seu nome completo."); return; }
+    const faltando = perguntas.find((p) => p.obrigatoria && respostaVazia(valores[p.id]));
+    if (faltando) { setErro(`Responda a pergunta obrigatória: ${faltando.titulo}`); return; }
+    if (termos.trim() && !aceito) { setErro("Marque que você leu e concorda com os termos para enviar."); return; }
+    setErro("");
+    setEnviando(true);
+    const respostas = perguntas.map((p) => {
+      const v = valores[p.id];
+      return { pergunta: p.titulo, tipo: p.tipo, resposta: Array.isArray(v) ? v.join(", ") : (v || "") };
+    });
+    if (termos.trim()) {
+      respostas.push({ pergunta: "Termos apresentados", tipo: "termos", resposta: termos.trim() });
+      respostas.push({ pergunta: "Concordância com os termos", tipo: "termos", resposta: "Li e concordo" });
+    }
+    const quando = await enviarAvaliacaoDb(nome.trim(), respostas);
+    setEnviando(false);
+    if (!quando) { setErro("Não foi possível enviar agora. Verifique sua conexão e tente de novo."); return; }
+    setEnviadoEm(quando);
+  };
+
+  const topo = (
+    <div style={{ padding: "20px 16px 10px", borderBottom: "1px solid #222", display: "flex", alignItems: "center", gap: 10 }}>
+      <div style={{ width: 32, height: 32, borderRadius: 8, background: "#E4DE00", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+        <Dumbbell size={18} color="#0A0A0A" />
+      </div>
+      <div>
+        <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF", letterSpacing: "0.03em", lineHeight: 1 }}>CANTIL</div>
+        <div style={{ fontSize: 9, color: "#E4DE00", letterSpacing: "0.35em", marginTop: 2 }}>FITNESS</div>
+      </div>
+    </div>
+  );
+
+  return (
+    <div onFocus={rolarCampoParaVisivel} style={{ background: "#0A0A0A", minHeight: "100vh", fontFamily: "'Inter', sans-serif", paddingBottom: 320 }}>
+      <style>{FONT_IMPORT}</style>
+      {topo}
+      <div style={{ padding: "16px 16px 0", maxWidth: 640, margin: "0 auto" }}>
+        {enviadoEm ? (
+          <div style={{ background: "#212226", border: "1px solid #2E2F34", borderRadius: 12, padding: 24, textAlign: "center" }}>
+            <div style={{ width: 56, height: 56, borderRadius: 28, background: "#4CAF6D22", border: "2px solid #4CAF6D", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 14px" }}>
+              <Check size={30} color="#4CAF6D" />
+            </div>
+            <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 22, color: "#F1EFE9", textTransform: "uppercase", letterSpacing: "0.03em" }}>Avaliação enviada!</div>
+            <div style={{ fontSize: 13.5, color: "#B9BABF", marginTop: 10, lineHeight: 1.5 }}>
+              Obrigado, {nome.trim().split(" ")[0]}. Recebemos suas respostas.
+            </div>
+            <div style={{ marginTop: 14 }}>
+              <Badge>Registrada em {formatarDataHoraCompleta(enviadoEm)}</Badge>
+            </div>
+            <GhostButton onClick={onVoltar} style={{ width: "100%", marginTop: 20 }}><ArrowLeft size={14} /> Voltar ao site</GhostButton>
+          </div>
+        ) : !perguntas ? (
+          <Spinner />
+        ) : (
+          <div style={{ background: "#212226", border: "1px solid #2E2F34", borderRadius: 12, padding: 16 }}>
+            <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 20, color: "#F1EFE9", textTransform: "uppercase", letterSpacing: "0.03em" }}>Avaliação de aptidão física</div>
+            <div style={{ fontSize: 13.5, color: "#C9CAD0", margin: "6px 0 16px", lineHeight: 1.5 }}>Responda com atenção. Campos com <b style={{ color: "#E4DE00" }}>*</b> são obrigatórios.</div>
+            <FieldPergunta label="Nome completo *">
+              <TextInput value={nome} onChange={(e) => setNome(e.target.value)} placeholder="Seu nome" />
+            </FieldPergunta>
+            {perguntas.map((p) => (
+              <FieldPergunta key={p.id} label={`${p.titulo}${p.obrigatoria ? " *" : ""}`}>
+                <PerguntaCampo p={p} valor={valores[p.id]} onChange={(v) => setValores({ ...valores, [p.id]: v })} />
+              </FieldPergunta>
+            ))}
+            {termos.trim() && (
+              <div style={{ marginTop: 6, marginBottom: 14 }}>
+                <div style={{ fontSize: 12, color: "#9A9A94", marginBottom: 6, fontWeight: 600, letterSpacing: "0.04em", textTransform: "uppercase" }}>Termos</div>
+                <div style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 10, padding: 12, maxHeight: 180, overflowY: "auto", fontSize: 12.5, color: "#D8D8D3", whiteSpace: "pre-wrap", lineHeight: 1.5 }}>
+                  {termos}
+                </div>
+                <label style={{ display: "flex", alignItems: "flex-start", gap: 10, marginTop: 12, cursor: "pointer" }}>
+                  <input type="checkbox" checked={aceito} onChange={(e) => { setAceito(e.target.checked); setErro(""); }} style={{ width: 18, height: 18, marginTop: 1, flexShrink: 0 }} />
+                  <span style={{ fontSize: 13.5, color: "#F1EFE9", lineHeight: 1.4 }}>Li e concordo com os termos acima</span>
+                </label>
+              </div>
+            )}
+            {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginBottom: 12 }}>{erro}</div>}
+            <PrimaryButton onClick={enviar} disabled={enviando || (!!termos.trim() && !aceito)} style={{ width: "100%", marginTop: 6 }}>
+              <Check size={16} /> {enviando ? "Enviando..." : "Enviar avaliação"}
+            </PrimaryButton>
+          </div>
+        )}
+        {!enviadoEm && <GhostButton onClick={onVoltar} style={{ width: "100%", marginTop: 16 }}><ArrowLeft size={14} /> Voltar ao site</GhostButton>}
+      </div>
+    </div>
+  );
+}
+
+function AvaliacaoHome({ senha, onToast }) {
+  const { pedir, Modal } = useSenhaGate(senha);
+  const [cfgAberto, setCfgAberto] = useState(false);
+  const [perguntasEdit, setPerguntasEdit] = useState([]);
+  const [termosEdit, setTermosEdit] = useState("");
+  const [salvando, setSalvando] = useState(false);
+  const [respAberto, setRespAberto] = useState(false);
+  const [lista, setLista] = useState(null);
+  const [expandido, setExpandido] = useState(null);
+
+  const abrirConfig = () => pedir(async () => {
+    const c = await fetchAvaliacaoConfig();
+    setPerguntasEdit(c.perguntas);
+    setTermosEdit(c.termos);
+    setCfgAberto(true);
+  });
+  const carregarLista = async () => {
+    const r = await listarAvaliacoesDb(senha);
+    if (r === null) { onToast("Não foi possível carregar as respostas"); setRespAberto(false); return; }
+    setLista(r);
+  };
+  const abrirRespostas = () => pedir(async () => {
+    setLista(null);
+    setExpandido(null);
+    setRespAberto(true);
+    carregarLista();
+  });
+
+  const atualizar = (id, campo, valor) => setPerguntasEdit((ps) => ps.map((p) => (p.id === id ? { ...p, [campo]: valor } : p)));
+  const mover = (i, dir) => setPerguntasEdit((ps) => {
+    const j = i + dir;
+    if (j < 0 || j >= ps.length) return ps;
+    const c = [...ps];
+    [c[i], c[j]] = [c[j], c[i]];
+    return c;
+  });
+  const remover = (id) => setPerguntasEdit((ps) => ps.filter((p) => p.id !== id));
+  const adicionar = () => setPerguntasEdit((ps) => [...ps, { id: uid(), tipo: "texto", titulo: "", obrigatoria: false, opcoes: [] }]);
+
+  const salvarConfig = () => pedir(async () => {
+    if (salvando) return;
+    const limpas = perguntasEdit
+      .filter((p) => p.titulo.trim())
+      .map((p) => ({
+        id: p.id, tipo: p.tipo, titulo: p.titulo.trim(), obrigatoria: !!p.obrigatoria,
+        opcoes: tipoComOpcoes(p.tipo) ? (p.opcoes || []).map((o) => o.trim()).filter(Boolean) : [],
+      }));
+    setSalvando(true);
+    const ok = await salvarAvaliacaoPerguntasDb(senha, limpas);
+    const okTermos = ok ? await salvarAvaliacaoTermosDb(senha, termosEdit.trim()) : false;
+    setSalvando(false);
+    if (ok && okTermos) { setCfgAberto(false); onToast("Perguntas e termos salvos"); }
+    else if (ok) onToast("Perguntas salvas, mas os termos não (rode o SQL parte 2)");
+    else onToast("Erro ao salvar as perguntas");
+  });
+
+  const excluirResposta = (item) => pedir(async () => {
+    if (!window.confirm(`Excluir a avaliação de ${item.nome}? Essa ação não pode ser desfeita.`)) return;
+    const ok = await excluirAvaliacaoDb(senha, item.id);
+    if (ok) { setLista((l) => l.filter((x) => x.id !== item.id)); onToast("Avaliação excluída"); } else onToast("Erro ao excluir");
+  });
+
+  // Só alerta na avaliação MAIS RECENTE de cada aluno (se ele já refez, a antiga não alerta)
+  const ultimaPorAluno = {};
+  (lista || []).forEach((it) => {
+    const k = (it.nome || "").trim().toLowerCase();
+    const t = new Date(it.enviado_em).getTime();
+    if (!ultimaPorAluno[k] || t > ultimaPorAluno[k]) ultimaPorAluno[k] = t;
+  });
+  const precisaAtualizar = (it) =>
+    avaliacaoDesatualizada(it.enviado_em) &&
+    new Date(it.enviado_em).getTime() === ultimaPorAluno[(it.nome || "").trim().toLowerCase()];
+  const totalAtualizar = (lista || []).filter(precisaAtualizar).length;
+
+  const miniBtn = { flex: 1, fontSize: 12.5, padding: "9px 8px" };
+
+  return (
+    <div style={{ marginBottom: 20 }}>
+      <button onClick={() => { window.location.hash = "#/avaliacao"; }} style={{
+        width: "100%", background: "#E4DE00", color: "#0A0A0A", border: "none", borderRadius: 12, padding: "16px 14px",
+        display: "flex", alignItems: "center", gap: 12, cursor: "pointer", textAlign: "left",
+      }}>
+        <ClipboardList size={28} />
+        <div>
+          <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 17, letterSpacing: "0.04em", textTransform: "uppercase", lineHeight: 1.1 }}>Avaliação de aptidão física</div>
+          <div style={{ fontSize: 12, fontWeight: 600, marginTop: 3 }}>Toque para preencher o formulário</div>
+        </div>
+        <ChevronRight size={22} style={{ marginLeft: "auto" }} />
+      </button>
+      <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+        <GhostButton onClick={abrirConfig} style={miniBtn}><Lock size={12} /> Perguntas</GhostButton>
+        <GhostButton onClick={abrirRespostas} style={miniBtn}><Lock size={12} /> Respostas</GhostButton>
+        <GhostButton onClick={async () => onToast((await copyToClipboard(buildShareUrlAvaliacao())) ? "Link copiado" : "Não foi possível copiar")} style={miniBtn}>
+          <Share2 size={12} /> Link
+        </GhostButton>
+      </div>
+
+      {cfgAberto && (
+        <Sheet title="Perguntas da avaliação" onClose={() => setCfgAberto(false)}>
+          <div style={{ fontSize: 12.5, color: "#9A9A94", marginBottom: 14, lineHeight: 1.45 }}>
+            O campo "Nome completo" já vem fixo no formulário. Monte abaixo as demais perguntas.
+          </div>
+          {perguntasEdit.map((p, i) => (
+            <div key={p.id} style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 10, padding: 12, marginBottom: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                <Badge>Pergunta {i + 1}</Badge>
+                <div style={{ display: "flex", gap: 10 }}>
+                  <ChevronUp size={18} color="#8E8F96" style={{ cursor: "pointer" }} onClick={() => mover(i, -1)} />
+                  <ChevronDown size={18} color="#8E8F96" style={{ cursor: "pointer" }} onClick={() => mover(i, 1)} />
+                  <Trash2 size={16} color="#E6483F" style={{ cursor: "pointer" }} onClick={() => remover(p.id)} />
+                </div>
+              </div>
+              <Field label="Pergunta">
+                <TextInput value={p.titulo} onChange={(e) => atualizar(p.id, "titulo", e.target.value)} placeholder="Ex: Você fuma?" />
+              </Field>
+              <Field label="Formato da resposta">
+                <Select value={p.tipo} onChange={(e) => atualizar(p.id, "tipo", e.target.value)}>
+                  {TIPOS_PERGUNTA.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+                </Select>
+              </Field>
+              {tipoComOpcoes(p.tipo) && (
+                <Field label="Opções (uma por linha)">
+                  <TextArea value={(p.opcoes || []).join("\n")} onChange={(e) => atualizar(p.id, "opcoes", e.target.value.split("\n"))} placeholder={"Opção 1\nOpção 2"} />
+                </Field>
+              )}
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "#B9BABF", cursor: "pointer" }}>
+                <input type="checkbox" checked={!!p.obrigatoria} onChange={(e) => atualizar(p.id, "obrigatoria", e.target.checked)} />
+                Resposta obrigatória
+              </label>
+            </div>
+          ))}
+          <GhostButton onClick={adicionar} style={{ width: "100%", marginBottom: 16 }}><Plus size={15} /> Adicionar pergunta</GhostButton>
+          <Field label="Termos de concordância (opcional)">
+            <AutoTextArea
+              value={termosEdit}
+              onChange={(e) => setTermosEdit(e.target.value)}
+              placeholder="Texto que o aluno lê antes de enviar. Ele só consegue enviar se marcar que concorda. Deixe vazio para não exigir."
+              style={{ minHeight: 120 }}
+            />
+          </Field>
+          <PrimaryButton onClick={salvarConfig} disabled={salvando} style={{ width: "100%" }}>
+            <Save size={16} /> {salvando ? "Salvando..." : "Salvar perguntas"}
+          </PrimaryButton>
+        </Sheet>
+      )}
+
+      {respAberto && (
+        <Sheet title={`Respostas${lista ? ` (${lista.length})` : ""}`} onClose={() => setRespAberto(false)}>
+          {!lista ? <Spinner /> : lista.length === 0 ? <EmptyState text="Nenhuma avaliação enviada ainda." /> : (
+            <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+              {totalAtualizar > 0 && (
+                <div style={{ display: "flex", alignItems: "center", gap: 8, background: "#FF8A3D1A", border: "1px solid #FF8A3D66", borderRadius: 10, padding: "10px 12px", fontSize: 12.5, color: "#FF8A3D", fontWeight: 600 }}>
+                  <AlertCircle size={16} style={{ flexShrink: 0 }} />
+                  {totalAtualizar} {totalAtualizar === 1 ? "aluno com avaliação" : "alunos com avaliação"} há mais de 3 meses: precisa atualizar
+                </div>
+              )}
+              {lista.map((item) => {
+                const aberto = expandido === item.id;
+                const alerta = precisaAtualizar(item);
+                return (
+                  <div key={item.id} style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 10, padding: "12px 14px" }}>
+                    <div onClick={() => setExpandido(aberto ? null : item.id)} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", cursor: "pointer", gap: 8 }}>
+                      <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+                        {alerta && <AlertCircle size={20} color="#FF8A3D" style={{ flexShrink: 0, marginTop: 1 }} />}
+                        <div>
+                          <div style={{ fontWeight: 700, color: "#F1EFE9", fontSize: 14 }}>{item.nome}</div>
+                          <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 3 }}>{formatarDataHoraCompleta(item.enviado_em)}</div>
+                          {alerta && <div style={{ fontSize: 11.5, color: "#FF8A3D", marginTop: 3, fontWeight: 600 }}>Avaliação com mais de 3 meses: precisa atualizar</div>}
+                        </div>
+                      </div>
+                      {aberto ? <ChevronUp size={18} color="#8E8F96" /> : <ChevronDown size={18} color="#8E8F96" />}
+                    </div>
+                    {aberto && (
+                      <div style={{ marginTop: 12, borderTop: "1px solid #2E2F34", paddingTop: 10 }}>
+                        {(item.respostas || []).map((r, i) => (
+                          <div key={i} style={{ marginBottom: 10 }}>
+                            <div style={{ fontSize: 11.5, color: "#9A9A94" }}>{r.pergunta}</div>
+                            <div style={{ fontSize: 13.5, color: "#F1EFE9", marginTop: 2, whiteSpace: "pre-wrap" }}>{r.resposta || "—"}</div>
+                          </div>
+                        ))}
+                        <GhostButton onClick={() => excluirResposta(item)} style={{ width: "100%", marginTop: 4, color: "#E6483F", borderColor: "#E6483F55" }}>
+                          <Trash2 size={14} /> Excluir avaliação
+                        </GhostButton>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </Sheet>
+      )}
+      {Modal}
+    </div>
+  );
+}
+
+
+/* =================================================================
+   TELA SOMENTE-LEITURA (aberta via link compartilhado)
+================================================================= */
+
+// Página compartilhada dos RESULTADOS: sem botão de voltar, sem abas, sem links. Resultados em destaque; o treino fica recolhido.
+// Texto digitado todo em MAIÚSCULAS vira frase normal (siglas e números ficam como estão)
+function suavizarCaixaAlta(t) {
+  const s = String(t || "");
+  const letras = s.replace(/[^A-Za-zÀ-ÿ]/g, "");
+  if (letras.length < 6) return s;
+  const maius = letras.replace(/[^A-ZÀ-Ý]/g, "").length;
+  if (maius / letras.length < 0.7) return s;
+  const out = s.split(/(\s+)/).map((p) => {
+    if (/\d/.test(p) || /[a-zà-ÿ]/.test(p) || !/[A-ZÀ-Ý]/.test(p)) return p;
+    const base = p.replace(/[^A-Za-zÀ-ÿ]/g, "").toLowerCase();
+    return ACRONIMOS_TREINO.has(base) ? p : p.toLowerCase();
+  }).join("");
+  return out.replace(/(^|[.!?]\s+|\n)([a-zà-ÿ])/g, (m, a, b) => a + b.toUpperCase());
+}
+
+// Resultado da turma em blocos: etiqueta (ex.: DUPLAS), cartões de workout com mínimo/máximo e avisos
+function TextoResultado({ texto }) {
+  const blocos = String(texto || "").split(/\n\s*\n/).map((b) => b.trim()).filter(Boolean);
+  const reMinMax = /m[ií]nimo\s*(.+?)\s*[-–—]\s*m[aá]ximo\s*(.+)/i;
+  return (
+    <div style={{ marginTop: 14, display: "flex", flexDirection: "column", gap: 12 }}>
+      {blocos.map((bloco, i) => {
+        const linhas = bloco.split("\n").map((l) => l.trim()).filter(Boolean);
+        const mw = linhas[0].match(/^(workout\s*(\d+))\s*[-–—:]?\s*(.*)$/i);
+        if (linhas.length === 1 && linhas[0].length <= 24 && !mw) {
+          return (
+            <span key={i} style={{ alignSelf: "flex-start", background: "#E4DE00", color: "#0A0A0A", fontWeight: 800, fontSize: 12, letterSpacing: "0.08em", padding: "5px 12px", borderRadius: 999, textTransform: "uppercase" }}>
+              {linhas[0]}
+            </span>
+          );
+        }
+        if (mw) {
+          const resto = linhas.slice(1);
+          return (
+            <div key={i} style={{ background: "#1A1B1E", border: "1px solid #2E2F35", borderRadius: 14, padding: "14px 14px 14px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+                <div style={{ width: 34, height: 34, borderRadius: 10, background: "#E4DE00", color: "#0A0A0A", fontFamily: "'Outfit', sans-serif", fontSize: 18, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{mw[2]}</div>
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontSize: 11, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.1em" }}>WORKOUT {mw[2]}</div>
+                  <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 18, color: "#FFFFFF", lineHeight: 1.2, marginTop: 2 }}>{tituloLegivel(mw[3]) || `Workout ${mw[2]}`}</div>
+                </div>
+              </div>
+              {resto.map((l, j) => {
+                const mm = l.match(reMinMax);
+                if (mm) {
+                  return (
+                    <div key={j} style={{ display: "flex", gap: 10, marginTop: 12 }}>
+                      <div style={{ flex: 1, background: "#222328", borderRadius: 10, padding: "10px 12px" }}>
+                        <div style={{ fontSize: 10.5, fontWeight: 800, color: "#8E8F96", letterSpacing: "0.08em" }}>MÍNIMO</div>
+                        <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 21, color: "#FFFFFF", marginTop: 2 }}>{mm[1].trim()}</div>
+                      </div>
+                      <div style={{ flex: 1, background: "rgba(228,222,0,0.10)", border: "1px solid rgba(228,222,0,0.35)", borderRadius: 10, padding: "10px 12px" }}>
+                        <div style={{ fontSize: 10.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.08em" }}>MÁXIMO</div>
+                        <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 21, color: "#E4DE00", marginTop: 2 }}>{mm[2].trim()}</div>
+                      </div>
+                    </div>
+                  );
+                }
+                const nota = l.startsWith("*");
+                return (
+                  <div key={j} style={{ fontSize: nota ? 13 : 15, color: nota ? "#A9AAB1" : "#E6E4DE", marginTop: 10, lineHeight: 1.55, fontStyle: nota ? "italic" : "normal" }}>
+                    {suavizarCaixaAlta(l)}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        }
+        return (
+          <div key={i} style={{ fontSize: 15.5, color: "#D8D9DE", lineHeight: 1.65, whiteSpace: "pre-wrap", padding: "0 2px" }}>
+            {suavizarCaixaAlta(bloco)}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function ViewOnlyResultados({ id, resId, legendas }) {
+  const [w, setW] = useState(null);
+  const [carregando, setCarregando] = useState(true);
+  const [mostrarTreino, setMostrarTreino] = useState(false);
+
+  useEffect(() => {
+    (async () => {
+      setW(await fetchWorkoutById(id));
+      setCarregando(false);
+    })();
+  }, [id]);
+
+  const topo = (
+    <div style={{ padding: "20px 16px 10px", borderBottom: "1px solid #222", display: "flex", alignItems: "center", gap: 10 }}>
+      <div style={{ width: 32, height: 32, borderRadius: 8, background: "#E4DE00", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+        <Dumbbell size={18} color="#0A0A0A" />
+      </div>
+      <div>
+        <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF", letterSpacing: "0.03em", lineHeight: 1 }}>CANTIL</div>
+        <div style={{ fontSize: 9, color: "#E4DE00", letterSpacing: "0.35em", marginTop: 2 }}>FITNESS</div>
+      </div>
+      <Badge>somente visualização</Badge>
+    </div>
+  );
+
+  if (!w) {
+    return (
+      <div style={{ background: "#0A0A0A", minHeight: "100vh", fontFamily: "'Inter', sans-serif" }}>
+        <style>{FONT_IMPORT}</style>
+        {topo}
+        <div style={{ color: "#9A9A94", textAlign: "center", marginTop: 60, fontSize: 14, padding: "0 20px" }}>
+          {carregando ? "Carregando resultados..." : "Resultados não encontrados (o link pode estar errado ou o treino foi removido)."}
+        </div>
+      </div>
+    );
+  }
+
+  const todos = resultadosUnificados(w);
+  const lista = resId ? todos.filter((r) => r.id === resId) : todos;
+  const semResultados = lista.length === 0;
+  const treinoAberto = mostrarTreino || semResultados;
+
+  return (
+    <div style={{ background: "#0A0A0A", minHeight: "100vh", fontFamily: "'Inter', sans-serif", paddingBottom: 40 }}>
+      <style>{FONT_IMPORT}</style>
+      {topo}
+      <div style={{ padding: "18px 16px 0", maxWidth: 640, margin: "0 auto" }}>
+        <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 19, color: "#F1EFE9", lineHeight: 1.25 }}>{tituloLegivel(w.nome) || "Treino"}</div>
+        <div style={{ fontSize: 13, color: "#9A9BA2", marginTop: 4, marginBottom: 16 }}>{dataBonita(w.data)}</div>
+
+        {semResultados && (
+          <div style={{ background: "#1A1B1E", border: "1px dashed #3A3B40", borderRadius: 12, padding: 18, textAlign: "center", color: "#9A9A94", fontSize: 14, marginBottom: 14 }}>
+            Ainda não há resultados registrados para este treino.
+          </div>
+        )}
+
+        {lista.map((r) => (
+          <div key={r.id} style={{ background: "linear-gradient(170deg, #1C1D18, #141512)", border: "1px solid rgba(228,222,0,0.28)", borderTop: "4px solid #E4DE00", borderRadius: 16, padding: "18px 16px 18px", marginBottom: 16, boxShadow: "0 6px 24px rgba(0,0,0,0.35)" }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <Trophy size={18} color="#E4DE00" />
+              <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 19, color: "#E4DE00", lineHeight: 1.2 }}>
+                {tituloLegivel(r.rotulo || rotuloResultado(r))}
+              </span>
+            </div>
+            <TextoResultado texto={r.texto} />
+          </div>
+        ))}
+
+        <button
+          onClick={() => setMostrarTreino(!mostrarTreino)}
+          disabled={semResultados}
+          style={{
+            width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", cursor: semResultados ? "default" : "pointer",
+            background: "#1A1B1E", border: "1px solid #26272B", borderRadius: 10, padding: "12px 14px", color: "#9A9A94", fontSize: 13.5, fontWeight: 700, marginTop: 6,
+          }}
+        >
+          <span>Treino do dia</span>
+          {!semResultados && (treinoAberto ? <ChevronUp size={18} /> : <ChevronDown size={18} />)}
+        </button>
+        {treinoAberto && (
+          <div style={{ background: "#16171A", border: "1px solid #26272B", borderTop: "none", borderRadius: "0 0 10px 10px", padding: "4px 14px 14px" }}>
+            <WorkoutDetalhes w={w} legendas={legendas} />
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ViewOnlyWorkout({ id, legendas }) {
+  const [w, setW] = useState(null);
+  const [protocolo, setProtocolo] = useState(null);
+  const [carregando, setCarregando] = useState(true);
+
+  useEffect(() => {
+    (async () => {
+      const r = await fetchWorkoutById(id);
+      setW(r);
+      setProtocolo(r && r.protocoloId ? await fetchProtocoloById(r.protocoloId) : null);
+      setCarregando(false);
+    })();
+  }, [id]);
+
+  const voltar = () => { window.location.hash = ""; };
+
+  if (!w) {
+    return (
+      <div style={{ background: "#0A0A0A", minHeight: "100vh", padding: 20 }}>
+        <style>{FONT_IMPORT}</style>
+        <div style={{ color: "#9A9A94", textAlign: "center", marginTop: 60, fontSize: 14 }}>
+          {carregando ? "Carregando treino..." : "Treino não encontrado (o link pode estar errado ou o treino foi removido)."}
+        </div>
+        {!carregando && <GhostButton onClick={voltar} style={{ margin: "20px auto 0" }}><ArrowLeft size={14} /> Ver todos os treinos</GhostButton>}
+      </div>
+    );
+  }
+  return (
+    <div style={{ background: "#0A0A0A", minHeight: "100vh", fontFamily: "'Inter', sans-serif", paddingBottom: 40 }}>
+      <style>{FONT_IMPORT}</style>
+      <div style={{ padding: "20px 16px 10px", borderBottom: "1px solid #222", display: "flex", alignItems: "center", gap: 10 }}>
+        <div style={{ width: 32, height: 32, borderRadius: 8, background: "#E4DE00", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+          <Dumbbell size={18} color="#0A0A0A" />
+        </div>
+        <div>
+          <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF", letterSpacing: "0.03em", lineHeight: 1 }}>CANTIL</div>
+          <div style={{ fontSize: 9, color: "#E4DE00", letterSpacing: "0.35em", marginTop: 2 }}>FITNESS</div>
+        </div>
+        <Badge>somente visualização</Badge>
+      </div>
+      <div style={{ padding: "16px 16px 0" }}>
+        <div style={{ background: "#212226", border: "1px solid #2E2F34", borderRadius: 12, padding: 16 }}>
+          <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 20, color: "#F1EFE9", textTransform: "uppercase", letterSpacing: "0.03em" }}>{w.nome || "Treino sem nome"}</div>
+          <div style={{ fontSize: 12, color: "#8E8F96", marginTop: 4, display: "flex", gap: 8, alignItems: "center" }}>
+            <span>{w.data}</span>
+            <SeloProtocolo protocolo={protocolo} />
+          </div>
+          <WorkoutDetalhes w={w} legendas={legendas} />
+        </div>
+        <GhostButton onClick={voltar} style={{ width: "100%", marginTop: 16 }}><ArrowLeft size={14} /> Ver todos os treinos no site</GhostButton>
+      </div>
+    </div>
+  );
+}
+
+/* =================================================================
+   HYBRID CANTIL
+   Pasta compartilhada: um link + um código único para todos.
+   Só enxerga esta área (não abre nada do restante do app).
+   Dados ficam em tabelas próprias, acessadas só por funções (RPC)
+   que exigem o código. Rode hybrid_cantil.sql no Supabase.
+================================================================= */
+
+const NOME_PASTA_HYBRID = "HYBRID CANTIL";
+const DESCRICAO_PASTA_HYBRID =
+  "Resultados individuais e por equipe, tempo de cada prova, treinos específicos, métricas de corrida e simulados de HYROX";
+const CHAVE_HYBRID_SESSAO = "cantil_hybrid_sessao";
+const EQUIPE_PADRAO_HYBRID = "CANTIL";
+const TIPOS_CORRIDA = ["Rodagem", "Tiro / Intervalado", "Longão", "Teste / Prova", "Recuperação"];
+const CATEGORIAS_HYROX = ["Open", "Pro", "Dupla"];
+// Ordem oficial de uma prova HYROX: 8 x (1 km de corrida + 1 estação)
+const SEGMENTOS_HYROX = [
+  "Corrida 1", "SkiErg 1000 m", "Corrida 2", "Sled Push 50 m", "Corrida 3", "Sled Pull 50 m",
+  "Corrida 4", "Burpee Broad Jump 80 m", "Corrida 5", "Remo 1000 m", "Corrida 6", "Farmers Carry 200 m",
+  "Corrida 7", "Sandbag Lunges 100 m", "Corrida 8", "Wall Balls 100 reps",
+];
+const ehCorridaHyrox = (i) => i % 2 === 0;
+
+function buildShareUrlHybrid() {
+  const { origin, pathname } = window.location;
+  return `${origin}${pathname}#/hybrid`;
+}
+function parseHashHybrid() {
+  return window.location.hash.startsWith("#/hybrid");
+}
+const SOMENTE_HYBRID = (() => {
+  // Deploy exclusivo: defina VITE_SOMENTE_HYBRID=true e o app inteiro vira só a pasta HYBRID CANTIL
+  try { return String(import.meta.env.VITE_SOMENTE_HYBRID) === "true"; } catch { return false; }
+})();
+
+/* ---------------------------- tempo / pace ---------------------------- */
+// Aceita "mm:ss", "h:mm:ss" ou só segundos. Devolve segundos ou null.
+function parseTempo(txt) {
+  const s = String(txt ?? "").trim().replace(",", ".");
+  if (!s) return null;
+  const partes = s.split(":");
+  if (partes.length > 3 || partes.some((p) => p.trim() === "" || isNaN(Number(p)) || Number(p) < 0)) return null;
+  return partes.map(Number).reduce((acc, x) => acc * 60 + x, 0);
+}
+// Digite só números: 435 -> 4:35 · 3800 -> 38:00 · 13800 -> 1:38:00 (apagar volta um dígito)
+function mascaraTempo(novo) {
+  const d = String(novo || "").replace(/\D/g, "").replace(/^0+/, "").slice(-6);
+  if (!d) return "";
+  const ss = d.slice(-2).padStart(2, "0");
+  const mm = d.slice(-4, -2);
+  const hh = d.slice(-6, -4);
+  if (hh) return `${parseInt(hh, 10)}:${mm.padStart(2, "0")}:${ss}`;
+  return `${parseInt(mm || "0", 10)}:${ss}`;
+}
+function TempoInput({ value, onChange, placeholder = "mm:ss", style }) {
+  return (
+    <TextInput
+      inputMode="numeric"
+      value={value}
+      placeholder={placeholder}
+      onChange={(e) => onChange(mascaraTempo(e.target.value))}
+      style={style}
+    />
+  );
+}
+const DicaTempo = () => <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: -6, marginBottom: 12 }}>Digite só os números: 1245 vira 12:45 · 13800 vira 1:38:00</div>;
+
+function fmtTempo(seg) {
+  if (seg == null || isNaN(seg)) return "—";
+  const t = Math.round(seg);
+  const h = Math.floor(t / 3600), m = Math.floor((t % 3600) / 60), s = t % 60;
+  return h > 0 ? `${h}:${pad2(m)}:${pad2(s)}` : `${m}:${pad2(s)}`;
+}
+const fmtPace = (segKm) => (segKm == null ? "—" : `${fmtTempo(segKm)}/km`);
+const fmtKm = (km) => `${(Math.round(km * 100) / 100).toLocaleString("pt-BR")} km`;
+const dataCurtaHy = (iso) => (iso && iso.length >= 10 ? `${iso.slice(8, 10)}/${iso.slice(5, 7)}` : "");
+
+/* ---------------------------- banco (RPC com código) ---------------------------- */
+const registroHybridFromDb = (r) => ({
+  id: r.id, tipo: r.tipo, atleta: r.atleta || "", equipe: r.equipe || EQUIPE_PADRAO_HYBRID, nome: r.nome || "",
+  data: (r.data || "").slice(0, 10), dados: r.dados || {}, criadoEm: r.criado_em,
+});
+async function hybridListarDb(codigo) {
+  const { data, error } = await supabase.rpc("hybrid_listar", { p_codigo: codigo });
+  if (error) {
+    console.error(error);
+    return { erro: String(error.message || "").includes("codigo_invalido") ? "codigo" : "rede" };
+  }
+  return { dados: (data || []).map(registroHybridFromDb) };
+}
+async function hybridSalvarDb(codigo, r) {
+  const { data, error } = await supabase.rpc("hybrid_salvar", {
+    p_codigo: codigo, p_tipo: r.tipo, p_atleta: r.atleta, p_equipe: r.equipe, p_nome: r.nome, p_data: r.data, p_dados: r.dados,
+  });
+  if (error) { console.error(error); return null; }
+  return registroHybridFromDb(data);
+}
+async function hybridExcluirDb(codigo, id, atleta, senha) {
+  const { data, error } = await supabase.rpc("hybrid_excluir", { p_codigo: codigo, p_id: id, p_atleta: atleta, p_senha: senha || "" });
+  if (error) { console.error(error); return false; }
+  return !!data;
+}
+async function hybridDefinirCodigoDb(senha, codigo) {
+  const { data, error } = await supabase.rpc("hybrid_definir_codigo", { p_senha: senha, p_codigo: codigo });
+  if (error) { console.error(error); return false; }
+  return !!data;
+}
+function lerSessaoHybrid() {
+  try { return JSON.parse(window.localStorage.getItem(CHAVE_HYBRID_SESSAO) || "null"); } catch { return null; }
+}
+function salvarSessaoHybrid(s) {
+  try {
+    if (s) window.localStorage.setItem(CHAVE_HYBRID_SESSAO, JSON.stringify(s));
+    else window.localStorage.removeItem(CHAVE_HYBRID_SESSAO);
+  } catch { /* ignora */ }
+}
+
+/* ---------------------------- métricas ---------------------------- */
+// Workouts com tempo (FOR TIME...) = menor é melhor. AMRAP = mais reps é melhor.
+function valorWorkout(r) {
+  const d = r.dados || {};
+  if (d.formato === "AMRAP") return typeof d.reps === "number" ? d.reps : null;
+  return typeof d.tempoSeg === "number" ? d.tempoSeg : null;
+}
+const fmtWorkout = (v, formato) => (formato === "AMRAP" ? `${v} reps` : fmtTempo(v));
+const valorCorridaPace = (r) => (typeof r.dados?.paceSeg === "number" ? r.dados.paceSeg : null);
+const valorHyrox = (r) => (r.dados?.completo && typeof r.dados.totalSeg === "number" ? r.dados.totalSeg : null);
+
+function melhorPorAtleta(regs, extrair, menorMelhor) {
+  const mapa = {};
+  regs.forEach((r) => {
+    const v = extrair(r);
+    if (v == null) return;
+    const k = normalizarTexto(r.atleta);
+    const atual = mapa[k];
+    if (!atual || (menorMelhor ? v < atual.valor : v > atual.valor)) mapa[k] = { rotulo: r.atleta, sub: r.equipe, equipe: r.equipe, valor: v };
+  });
+  return Object.values(mapa).sort((a, b) => (menorMelhor ? a.valor - b.valor : b.valor - a.valor));
+}
+function somaPorAtleta(regs, extrair) {
+  const mapa = {};
+  regs.forEach((r) => {
+    const v = extrair(r);
+    if (v == null) return;
+    const k = normalizarTexto(r.atleta);
+    if (!mapa[k]) mapa[k] = { rotulo: r.atleta, sub: r.equipe, equipe: r.equipe, valor: 0 };
+    mapa[k].valor += v;
+  });
+  return Object.values(mapa).sort((a, b) => b.valor - a.valor);
+}
+// Junta os atletas por equipe (média ou soma)
+function agruparEquipes(linhas, modo, menorMelhor) {
+  const g = {};
+  linhas.forEach((l) => {
+    const k = normalizarTexto(l.equipe) || "sem equipe";
+    if (!g[k]) g[k] = { rotulo: l.equipe || "Sem equipe", valores: [] };
+    g[k].valores.push(l.valor);
+  });
+  return Object.values(g)
+    .map((e) => ({
+      rotulo: e.rotulo,
+      sub: `${e.valores.length} atleta${e.valores.length === 1 ? "" : "s"}`,
+      valor: modo === "soma" ? e.valores.reduce((a, b) => a + b, 0) : e.valores.reduce((a, b) => a + b, 0) / e.valores.length,
+    }))
+    .sort((a, b) => (menorMelhor ? a.valor - b.valor : b.valor - a.valor));
+}
+const media = (arr) => (arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : null);
+
+/* ---------------------------- gráficos ---------------------------- */
+const cardHy = { background: "#1A1B1E", border: "1px solid #26272B", borderRadius: 12, padding: "14px 16px", marginBottom: 12 };
+const chipHy = (ativo) => ({
+  flexShrink: 0, cursor: "pointer", whiteSpace: "nowrap", borderRadius: 999, padding: "7px 13px", fontSize: 12.5,
+  fontWeight: ativo ? 800 : 600, background: ativo ? "#E4DE00" : "#1C1D20", color: ativo ? "#0A0A0A" : "#B9BABF",
+  border: `1px solid ${ativo ? "#E4DE00" : "#3A3B40"}`,
+});
+
+function RankingBarras({ linhas, formatar, menorMelhor = true, destaque = "", vazio = "Sem resultados ainda." }) {
+  if (!linhas.length) return <EmptyState text={vazio} />;
+  const max = Math.max(...linhas.map((l) => l.valor));
+  const melhor = linhas[0].valor;
+  return (
+    <div>
+      {linhas.map((l, i) => {
+        const eu = destaque && normalizarTexto(l.rotulo) === normalizarTexto(destaque);
+        const larg = menorMelhor ? (l.valor > 0 ? (melhor / l.valor) * 100 : 100) : max > 0 ? (l.valor / max) * 100 : 0;
+        return (
+          <div key={l.rotulo + i} style={{ marginTop: i ? 10 : 0 }}>
+            <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+              <span style={{ width: 22, fontSize: 11, color: i === 0 ? "#E4DE00" : "#8E8F96", fontWeight: 800 }}>{i + 1}º</span>
+              <span style={{ flex: 1, minWidth: 0, fontSize: 13, color: eu ? "#E4DE00" : "#F1EFE9", fontWeight: 700 }}>
+                {l.rotulo}{l.sub ? <span style={{ color: "#8E8F96", fontWeight: 500, fontSize: 11 }}> · {l.sub}</span> : null}
+              </span>
+              <span style={{ fontSize: 13, fontWeight: 800, color: "#E4DE00", fontFamily: "'JetBrains Mono', monospace" }}>{formatar(l.valor)}</span>
+            </div>
+            <div style={{ height: 7, background: "#26272B", borderRadius: 4, marginTop: 5, overflow: "hidden" }}>
+              <div style={{ width: `${Math.max(3, larg)}%`, height: "100%", background: eu ? "#E4DE00" : i === 0 ? "#E4DE00" : "#6E6C1A" }} />
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function LinhaEvolucao({ pontos, formatar, menorMelhor = true }) {
+  if (!pontos.length) return <EmptyState text="Sem registros para mostrar." />;
+  const pts = [...pontos].sort((a, b) => (a.data || "").localeCompare(b.data || ""));
+  const W = 320, H = 150, pl = 14, pr = 14, pt = 22, pb = 24;
+  const vals = pts.map((p) => p.valor);
+  let mn = Math.min(...vals), mx = Math.max(...vals);
+  if (mn === mx) { mn -= 1; mx += 1; }
+  const x = (i) => (pts.length === 1 ? W / 2 : pl + (i * (W - pl - pr)) / (pts.length - 1));
+  const y = (v) => { const f = (v - mn) / (mx - mn); return pt + (menorMelhor ? f : 1 - f) * (H - pt - pb); };
+  const idxMelhor = vals.indexOf(menorMelhor ? Math.min(...vals) : Math.max(...vals));
+  const mostrar = new Set([0, pts.length - 1, idxMelhor]);
+  const linha = pts.map((p, i) => `${x(i)},${y(p.valor)}`).join(" ");
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }}>
+      <line x1={pl} x2={W - pr} y1={H - pb} y2={H - pb} stroke="#26272B" />
+      {pts.length > 1 && <polyline points={linha} fill="none" stroke="#E4DE00" strokeWidth="2" strokeLinejoin="round" />}
+      {pts.map((p, i) => (
+        <g key={i}>
+          <circle cx={x(i)} cy={y(p.valor)} r={i === idxMelhor ? 5 : 3.5} fill={i === idxMelhor ? "#E4DE00" : "#0A0A0A"} stroke="#E4DE00" strokeWidth="2" />
+          {mostrar.has(i) && (
+            <text x={x(i)} y={y(p.valor) - 9} textAnchor="middle" fontSize="10" fontWeight="700" fill={i === idxMelhor ? "#E4DE00" : "#B9BABF"}>{formatar(p.valor)}</text>
+          )}
+        </g>
+      ))}
+      <text x={pl} y={H - 8} fontSize="9.5" fill="#8E8F96">{dataCurtaHy(pts[0].data)}</text>
+      {pts.length > 1 && <text x={W - pr} y={H - 8} textAnchor="end" fontSize="9.5" fill="#8E8F96">{dataCurtaHy(pts[pts.length - 1].data)}</text>}
+    </svg>
+  );
+}
+
+const CORES_HY = ["#E4DE00", "#4B9EEA", "#FF8A3D", "#4CAF6D", "#9B6BD9", "#E6483F", "#2EC4B6", "#F78FB3"];
+// Agrupa registros em séries (por atleta ou por equipe), por data
+function montarSeries(items, { porEquipe = false, cumulativo = false } = {}) {
+  const g = {};
+  items.forEach((it) => {
+    const k = porEquipe ? normalizarTexto(it.equipe) || "sem equipe" : normalizarTexto(it.atleta);
+    if (!g[k]) g[k] = { rotulo: porEquipe ? it.equipe || "Sem equipe" : it.atleta, porData: {} };
+    (g[k].porData[it.data] = g[k].porData[it.data] || []).push(it.valor);
+  });
+  return Object.values(g).map((s) => {
+    let pontos = Object.keys(s.porData).sort().map((d) => ({
+      data: d, valor: cumulativo ? s.porData[d].reduce((x, y) => x + y, 0) : media(s.porData[d]),
+    }));
+    if (cumulativo) { let acc = 0; pontos = pontos.map((p) => { acc += p.valor; return { ...p, valor: acc }; }); }
+    return { rotulo: s.rotulo, pontos };
+  });
+}
+
+function LinhasMulti({ series, formatar, menorMelhor = true, destaque = "", rotuloX = dataCurtaHy }) {
+  let lista = series.filter((s) => s.pontos.length);
+  if (!lista.length) return <EmptyState text="Sem registros para mostrar neste período." />;
+  lista = lista.sort((a, b) => b.pontos.length - a.pontos.length || a.rotulo.localeCompare(b.rotulo, "pt-BR"));
+  const eu = lista.find((s) => destaque && normalizarTexto(s.rotulo) === normalizarTexto(destaque));
+  lista = lista.slice(0, 8);
+  if (eu && !lista.includes(eu)) lista[lista.length - 1] = eu;
+  const W = 320, H = 190, pl = 12, pr = 12, pt = 14, pb = 26;
+  const tempo = (d) => new Date(d + "T12:00:00").getTime();
+  const todos = lista.flatMap((s) => s.pontos);
+  const tmin = Math.min(...todos.map((p) => tempo(p.data))), tmax = Math.max(...todos.map((p) => tempo(p.data)));
+  let mn = Math.min(...todos.map((p) => p.valor)), mx = Math.max(...todos.map((p) => p.valor));
+  if (mn === mx) { mn -= 1; mx += 1; }
+  const x = (d) => (tmax === tmin ? W / 2 : pl + ((tempo(d) - tmin) / (tmax - tmin)) * (W - pl - pr));
+  const y = (v) => { const f = (v - mn) / (mx - mn); return pt + (menorMelhor ? f : 1 - f) * (H - pt - pb); };
+  const dMin = todos.map((p) => p.data).sort()[0], dMax = todos.map((p) => p.data).sort().slice(-1)[0];
+  return (
+    <div>
+      <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }}>
+        <line x1={pl} x2={W - pr} y1={H - pb} y2={H - pb} stroke="#2E2F34" />
+        <text x={pl} y={pt - 3} fontSize="9.5" fill="#8E8F96">{formatar(menorMelhor ? mn : mx)}</text>
+        <text x={pl} y={H - pb - 4} fontSize="9.5" fill="#8E8F96">{formatar(menorMelhor ? mx : mn)}</text>
+        {lista.map((s, si) => {
+          const cor = CORES_HY[si % CORES_HY.length];
+          const souEu = s === eu;
+          return (
+            <g key={s.rotulo}>
+              {s.pontos.length > 1 && <polyline points={s.pontos.map((p) => `${x(p.data)},${y(p.valor)}`).join(" ")} fill="none" stroke={cor} strokeWidth={souEu ? 3 : 2} strokeLinejoin="round" opacity={eu && !souEu ? 0.75 : 1} />}
+              {s.pontos.map((p, i) => <circle key={i} cx={x(p.data)} cy={y(p.valor)} r={souEu ? 4 : 3} fill={cor} />)}
+            </g>
+          );
+        })}
+        <text x={pl} y={H - 8} fontSize="9.5" fill="#8E8F96">{rotuloX(dMin)}</text>
+        {dMax !== dMin && <text x={W - pr} y={H - 8} textAnchor="end" fontSize="9.5" fill="#8E8F96">{rotuloX(dMax)}</text>}
+      </svg>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: "6px 14px", marginTop: 10 }}>
+        {lista.map((s, si) => {
+          const vals = s.pontos.map((p) => p.valor);
+          const melhor = menorMelhor ? Math.min(...vals) : Math.max(...vals);
+          return (
+            <span key={s.rotulo} style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 12, color: "#E6E4DE" }}>
+              <span style={{ width: 10, height: 10, borderRadius: "50%", background: CORES_HY[si % CORES_HY.length] }} />
+              <b>{s.rotulo}</b> <span style={{ color: "#8E8F96" }}>{formatar(melhor)}</span>
+            </span>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function ColunasEvolucao({ pontos, formatar, menorMelhor = true }) {
+  if (!pontos.length) return <EmptyState text="Sem registros para mostrar." />;
+  const pts = [...pontos].sort((a, b) => (a.data || "").localeCompare(b.data || "")).slice(-14);
+  const W = 320, H = 170, pt = 22, pb = 26;
+  const vals = pts.map((p) => p.valor);
+  const max = Math.max(...vals, 1);
+  const idxMelhor = vals.indexOf(menorMelhor ? Math.min(...vals) : Math.max(...vals));
+  const passo = (W - 20) / pts.length;
+  const bw = Math.min(30, passo * 0.62);
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: "100%", height: "auto", display: "block" }}>
+      <line x1={8} x2={W - 8} y1={H - pb} y2={H - pb} stroke="#2E2F34" />
+      {pts.map((p, i) => {
+        const h = Math.max(3, (p.valor / max) * (H - pt - pb));
+        const cx = 10 + passo * i + passo / 2;
+        const mostrarValor = pts.length <= 8 || i === idxMelhor || i === pts.length - 1;
+        return (
+          <g key={i}>
+            <rect x={cx - bw / 2} y={H - pb - h} width={bw} height={h} rx="3" fill={i === idxMelhor ? "#E4DE00" : "#6E6C1A"} />
+            {mostrarValor && <text x={cx} y={H - pb - h - 5} textAnchor="middle" fontSize="9.5" fontWeight="700" fill={i === idxMelhor ? "#E4DE00" : "#D0D1D6"}>{formatar(p.valor)}</text>}
+            {(pts.length <= 8 || i % 2 === 0) && <text x={cx} y={H - 9} textAnchor="middle" fontSize="9" fill="#8E8F96">{dataCurtaHy(p.data)}</text>}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+function GraficoEvolucao({ tipo, ...props }) {
+  return tipo === "barras" ? <ColunasEvolucao {...props} /> : <LinhaEvolucao {...props} />;
+}
+
+function BlocoHy({ titulo, ajuda, icone, children }) {
+  return (
+    <div style={cardHy}>
+      <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+        {icone}
+        <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF", letterSpacing: "0.05em", textTransform: "uppercase" }}>{titulo}</span>
+      </div>
+      {ajuda && <div style={{ fontSize: 11.5, color: "#8E8F96", margin: "4px 0 12px", lineHeight: 1.4 }}>{ajuda}</div>}
+      {!ajuda && <div style={{ height: 10 }} />}
+      {children}
+    </div>
+  );
+}
+function MiniStat({ rotulo, valor }) {
+  return (
+    <div style={{ flex: 1, minWidth: 0, background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 10, padding: "9px 10px" }}>
+      <div style={{ fontSize: 10.5, color: "#8E8F96", fontWeight: 600 }}>{rotulo}</div>
+      <div style={{ fontSize: 15, color: "#F1EFE9", fontWeight: 800, marginTop: 3, fontFamily: "'JetBrains Mono', monospace" }}>{valor}</div>
+    </div>
+  );
+}
+
+/* ---------------------------- aba RESULTADOS (gráficos) ---------------------------- */
+function ResultadosHybrid({ registros: todosRegistros, sessao }) {
+  const [modo, setModo] = useState("equipe"); // equipe | individual
+  const [tema, setTema] = useState("workouts"); // workouts | corrida | hyrox
+  const [agrupar, setAgrupar] = useState("atletas"); // atletas | equipes
+  const [workoutKey, setWorkoutKey] = useState("");
+  const [metricaCorrida, setMetricaCorrida] = useState("km");
+  const [atletaSel, setAtletaSel] = useState(sessao.atleta);
+  const [grafico, setGrafico] = useState("barras"); // barras | linha
+  const [periodo, setPeriodo] = useState({ modo: "tudo", de: "", ate: "", mesDe: "", mesAte: "" }); // tudo | dias | meses
+
+  const passaPeriodo = (r) => {
+    if (periodo.modo === "dias") {
+      if (periodo.de && r.data < periodo.de) return false;
+      if (periodo.ate && r.data > periodo.ate) return false;
+    } else if (periodo.modo === "meses") {
+      const m = r.data.slice(0, 7);
+      if (periodo.mesDe && m < periodo.mesDe) return false;
+      if (periodo.mesAte && m > periodo.mesAte) return false;
+    }
+    return true;
+  };
+  const registros = todosRegistros.filter(passaPeriodo);
+  const hojeD = new Date();
+  const mesISO = (d) => `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`;
+  const atalhoPeriodo = (tipo) => {
+    if (tipo === "mes") setPeriodo({ modo: "meses", de: "", ate: "", mesDe: mesISO(hojeD), mesAte: mesISO(hojeD) });
+    else if (tipo === "passado") { const d = new Date(hojeD.getFullYear(), hojeD.getMonth() - 1, 1); setPeriodo({ modo: "meses", de: "", ate: "", mesDe: mesISO(d), mesAte: mesISO(d) }); }
+    else { const ini = new Date(hojeD.getFullYear(), hojeD.getMonth(), hojeD.getDate() - 29); setPeriodo({ modo: "dias", de: dataISOLocal(ini), ate: dataISOLocal(hojeD), mesDe: "", mesAte: "" }); }
+  };
+
+  const atletas = [...new Map(registros.map((r) => [normalizarTexto(r.atleta), r.atleta])).values()]
+    .sort((a, b) => a.localeCompare(b, "pt-BR"));
+  const atletaAtivo = atletas.find((a) => normalizarTexto(a) === normalizarTexto(atletaSel)) || atletas[0] || "";
+  const ehAtleta = (r) => normalizarTexto(r.atleta) === normalizarTexto(atletaAtivo);
+  const doTipo = (...t) => registros.filter((r) => t.includes(r.tipo));
+  const temEquipes = new Set(registros.map((r) => normalizarTexto(r.equipe))).size > 1;
+  const verEquipes = agrupar === "equipes" && temEquipes;
+
+  const kmTotal = doTipo("corrida").reduce((s, r) => s + (r.dados?.km || 0), 0);
+  const resumo = [
+    { rotulo: "Atletas", valor: atletas.length },
+    { rotulo: "Registros", valor: registros.length },
+    { rotulo: "Km corridos", valor: Math.round(kmTotal) },
+    { rotulo: "Simulados", valor: doTipo("hyrox").length },
+  ];
+
+  const blocoPeriodo = (
+    <div style={{ ...cardHy, padding: "12px 14px" }}>
+      <div style={{ fontSize: 12, fontWeight: 700, color: "#A9AAB1", marginBottom: 8, display: "flex", alignItems: "center", gap: 6 }}>
+        <CalendarDays size={14} color="#E4DE00" /> Período dos gráficos
+      </div>
+      <div style={{ display: "flex", gap: 6, overflowX: "auto", marginBottom: 8 }}>
+        {[["tudo", "Tudo"], ["dias", "De dia a dia"], ["meses", "De mês a mês"]].map(([v, l]) => (
+          <button key={v} onClick={() => setPeriodo({ ...periodo, modo: v })} style={chipHy(periodo.modo === v)}>{l}</button>
+        ))}
+      </div>
+      {periodo.modo === "dias" && (
+        <div style={{ display: "flex", gap: 10 }}>
+          <div style={{ flex: 1 }}><Field label="Do dia"><TextInput type="date" value={periodo.de} onChange={(e) => setPeriodo({ ...periodo, de: e.target.value })} /></Field></div>
+          <div style={{ flex: 1 }}><Field label="Até o dia"><TextInput type="date" value={periodo.ate} onChange={(e) => setPeriodo({ ...periodo, ate: e.target.value })} /></Field></div>
+        </div>
+      )}
+      {periodo.modo === "meses" && (
+        <>
+          <div style={{ display: "flex", gap: 10 }}>
+            <div style={{ flex: 1 }}><Field label="Do mês"><TextInput type="month" value={periodo.mesDe} onChange={(e) => setPeriodo({ ...periodo, mesDe: e.target.value })} /></Field></div>
+            <div style={{ flex: 1 }}><Field label="Até o mês"><TextInput type="month" value={periodo.mesAte} onChange={(e) => setPeriodo({ ...periodo, mesAte: e.target.value })} /></Field></div>
+          </div>
+          <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: -4, marginBottom: 8 }}>Para ver um mês só, escolha o mesmo mês nos dois campos.</div>
+        </>
+      )}
+      <div style={{ display: "flex", gap: 6, overflowX: "auto" }}>
+        <button onClick={() => atalhoPeriodo("mes")} style={chipHy(false)}>Este mês</button>
+        <button onClick={() => atalhoPeriodo("passado")} style={chipHy(false)}>Mês passado</button>
+        <button onClick={() => atalhoPeriodo("30")} style={chipHy(false)}>Últimos 30 dias</button>
+      </div>
+      {periodo.modo !== "tudo" && <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 8 }}>Mostrando {registros.length} de {todosRegistros.length} registros</div>}
+    </div>
+  );
+
+  const segmentoToggle = (valor, set, opcoes) => (
+    <div style={{ display: "flex", gap: 6, overflowX: "auto", marginBottom: 12 }}>
+      {opcoes.map(([v, l]) => <button key={v} onClick={() => set(v)} style={chipHy(valor === v)}>{l}</button>)}
+    </div>
+  );
+
+  /* ---- workouts ---- */
+  const regsW = doTipo("prova", "treino");
+  const nomesW = {};
+  regsW.forEach((r) => {
+    const k = normalizarTexto(r.nome);
+    if (!k) return;
+    if (!nomesW[k]) nomesW[k] = { chave: k, nome: r.nome, n: 0, formato: r.dados?.formato || "FOR TIME", aptidao: r.dados?.aptidao || "Sem aptidão" };
+    nomesW[k].n++;
+  });
+  const listaW = Object.values(nomesW).sort((a, b) => b.n - a.n || a.nome.localeCompare(b.nome, "pt-BR"));
+  const wAtivo = listaW.find((w) => w.chave === workoutKey) || listaW[0];
+  const regsDoW = wAtivo ? regsW.filter((r) => normalizarTexto(r.nome) === wAtivo.chave) : [];
+  const menorW = wAtivo ? wAtivo.formato !== "AMRAP" : true;
+  const fmtW = (v) => fmtWorkout(v, wAtivo?.formato);
+
+  /* ---- corrida ---- */
+  const regsC = doTipo("corrida");
+  /* ---- hyrox ---- */
+  const regsH = doTipo("hyrox");
+
+  const renderWorkouts = () => {
+    if (!wAtivo) return <EmptyState text="Cadastre workouts nas abas Provas ou Específico para ver os gráficos." />;
+    const seletor = (
+      <Select value={wAtivo.chave} onChange={(e) => setWorkoutKey(e.target.value)} style={{ marginBottom: 12 }}>
+        {[...new Set(listaW.map((w) => w.aptidao))].sort((x, y) => x.localeCompare(y, "pt-BR")).map((ap) => (
+          <optgroup key={ap} label={ap}>{listaW.filter((w) => w.aptidao === ap).map((w) => <option key={w.chave} value={w.chave}>{w.nome} ({w.n})</option>)}</optgroup>
+        ))}
+      </Select>
+    );
+    if (modo === "equipe") {
+      let linhas = melhorPorAtleta(regsDoW, valorWorkout, menorW);
+      const mediaGeral = media(linhas.map((l) => l.valor));
+      if (verEquipes) linhas = agruparEquipes(linhas, "media", menorW);
+      return (
+        <BlocoHy titulo={verEquipes ? "Ranking por equipe" : "Ranking da equipe"} icone={<Users size={18} color="#E4DE00" />}
+          ajuda={verEquipes ? "Média do melhor resultado de cada atleta, por equipe." : "Melhor resultado de cada atleta neste workout."}>
+          {seletor}
+          {grafico === "linha"
+            ? <LinhasMulti series={montarSeries(regsDoW.map((r) => ({ atleta: r.atleta, equipe: r.equipe, data: r.data, valor: valorWorkout(r) })).filter((i) => i.valor != null), { porEquipe: verEquipes })} formatar={fmtW} menorMelhor={menorW} destaque={verEquipes ? "" : sessao.atleta} />
+            : <RankingBarras linhas={linhas} formatar={fmtW} menorMelhor={menorW} destaque={sessao.atleta} />}
+          {mediaGeral != null && <div style={{ marginTop: 12, fontSize: 12, color: "#9A9A94" }}>Média da equipe: <b style={{ color: "#F1EFE9" }}>{fmtW(mediaGeral)}</b></div>}
+        </BlocoHy>
+      );
+    }
+    const meus = regsDoW.filter(ehAtleta);
+    const pontos = meus.map((r) => ({ data: r.data, valor: valorWorkout(r) })).filter((p) => p.valor != null);
+    const valores = pontos.map((p) => p.valor);
+    const melhorV = valores.length ? (menorW ? Math.min(...valores) : Math.max(...valores)) : null;
+    const ordenados = [...pontos].sort((a, b) => a.data.localeCompare(b.data));
+    const ultimo = ordenados.length ? ordenados[ordenados.length - 1].valor : null;
+    const mediaEq = media(melhorPorAtleta(regsDoW, valorWorkout, menorW).map((l) => l.valor));
+    return (
+      <BlocoHy titulo="Evolução individual" icone={<BarChart3 size={18} color="#E4DE00" />} ajuda="Como o atleta evoluiu neste workout ao longo do tempo (ponto cheio = melhor marca).">
+        {seletor}
+        <GraficoEvolucao tipo={grafico} pontos={pontos} formatar={fmtW} menorMelhor={menorW} />
+        <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+          <MiniStat rotulo="Melhor" valor={melhorV != null ? fmtW(melhorV) : "—"} />
+          <MiniStat rotulo="Último" valor={ultimo != null ? fmtW(ultimo) : "—"} />
+          <MiniStat rotulo="Média equipe" valor={mediaEq != null ? fmtW(mediaEq) : "—"} />
+        </div>
+      </BlocoHy>
+    );
+  };
+
+  const renderCorrida = () => {
+    if (!regsC.length) return <EmptyState text="Cadastre corridas na aba Corrida para ver os gráficos." />;
+    if (modo === "equipe") {
+      const porKm = metricaCorrida === "km";
+      let linhas = porKm
+        ? somaPorAtleta(regsC, (r) => (typeof r.dados?.km === "number" ? r.dados.km : null))
+        : melhorPorAtleta(regsC.filter((r) => (r.dados?.km || 0) >= 1), valorCorridaPace, true);
+      if (verEquipes) linhas = agruparEquipes(linhas, porKm ? "soma" : "media", !porKm);
+      return (
+        <BlocoHy titulo={verEquipes ? "Corrida por equipe" : "Corrida da equipe"} icone={<Activity size={18} color="#E4DE00" />}
+          ajuda={porKm ? "Quilômetros acumulados por atleta." : "Melhor pace (min/km) de cada atleta, em corridas de 1 km ou mais."}>
+          {segmentoToggle(metricaCorrida, setMetricaCorrida, [["km", "Km total"], ["pace", "Melhor pace"]])}
+          {grafico === "linha"
+            ? <LinhasMulti
+                series={montarSeries(
+                  (porKm ? regsC.map((r) => ({ ...r, v: typeof r.dados?.km === "number" ? r.dados.km : null })) : regsC.filter((r) => (r.dados?.km || 0) >= 1).map((r) => ({ ...r, v: valorCorridaPace(r) })))
+                    .filter((r) => r.v != null).map((r) => ({ atleta: r.atleta, equipe: r.equipe, data: r.data, valor: r.v })),
+                  { porEquipe: verEquipes, cumulativo: porKm })}
+                formatar={porKm ? fmtKm : fmtTempo} menorMelhor={!porKm} destaque={verEquipes ? "" : sessao.atleta} />
+            : <RankingBarras linhas={linhas} formatar={porKm ? fmtKm : fmtPace} menorMelhor={!porKm} destaque={sessao.atleta} />}
+        </BlocoHy>
+      );
+    }
+    const meus = regsC.filter(ehAtleta);
+    const pontos = meus.filter((r) => valorCorridaPace(r) != null).map((r) => ({ data: r.data, valor: valorCorridaPace(r) }));
+    const kmAt = meus.reduce((s, r) => s + (r.dados?.km || 0), 0);
+    const paces = pontos.map((p) => p.valor);
+    return (
+      <BlocoHy titulo="Evolução do pace" icone={<Activity size={18} color="#E4DE00" />} ajuda="Pace médio de cada corrida (quanto mais alto no gráfico, mais rápido).">
+        <GraficoEvolucao tipo={grafico} pontos={pontos} formatar={fmtTempo} menorMelhor />
+        <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+          <MiniStat rotulo="Corridas" valor={meus.length} />
+          <MiniStat rotulo="Km total" valor={fmtKm(kmAt)} />
+          <MiniStat rotulo="Melhor pace" valor={paces.length ? fmtPace(Math.min(...paces)) : "—"} />
+        </div>
+      </BlocoHy>
+    );
+  };
+
+  const renderHyrox = () => {
+    if (!regsH.length) return <EmptyState text="Cadastre simulados na aba Hyrox para ver os gráficos." />;
+    if (modo === "equipe") {
+      let linhas = melhorPorAtleta(regsH, valorHyrox, true);
+      if (verEquipes) linhas = agruparEquipes(linhas, "media", true);
+      const mediasSeg = SEGMENTOS_HYROX.map((_, i) => media(regsH.map((r) => r.dados?.segs?.[i]).filter((v) => typeof v === "number")));
+      const maxSeg = Math.max(1, ...mediasSeg.map((v) => v || 0));
+      return (
+        <>
+          <BlocoHy titulo={verEquipes ? "Hyrox por equipe" : "Hyrox da equipe"} icone={<Trophy size={18} color="#E4DE00" />}
+            ajuda="Melhor tempo total de cada atleta (só simulados completos).">
+            {grafico === "linha"
+              ? <LinhasMulti series={montarSeries(regsH.map((r) => ({ atleta: r.atleta, equipe: r.equipe, data: r.data, valor: valorHyrox(r) })).filter((i) => i.valor != null), { porEquipe: verEquipes })} formatar={fmtTempo} menorMelhor destaque={verEquipes ? "" : sessao.atleta} />
+              : <RankingBarras linhas={linhas} formatar={fmtTempo} menorMelhor destaque={sessao.atleta} vazio="Nenhum simulado completo ainda." />}
+          </BlocoHy>
+          <BlocoHy titulo="Média da equipe por estação" icone={<Timer size={18} color="#E4DE00" />} ajuda="Onde a equipe gasta mais tempo.">
+            {SEGMENTOS_HYROX.map((nome, i) => mediasSeg[i] == null ? null : (
+              <div key={nome} style={{ marginTop: i ? 8 : 0 }}>
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+                  <span style={{ color: ehCorridaHyrox(i) ? "#9A9A94" : "#F1EFE9", fontWeight: ehCorridaHyrox(i) ? 500 : 700 }}>{nome}</span>
+                  <span style={{ color: "#E4DE00", fontWeight: 800, fontFamily: "'JetBrains Mono', monospace" }}>{fmtTempo(mediasSeg[i])}</span>
+                </div>
+                <div style={{ height: 5, background: "#26272B", borderRadius: 3, marginTop: 3, overflow: "hidden" }}>
+                  <div style={{ width: `${(mediasSeg[i] / maxSeg) * 100}%`, height: "100%", background: ehCorridaHyrox(i) ? "#4B9EEA" : "#E4DE00" }} />
+                </div>
+              </div>
+            ))}
+          </BlocoHy>
+        </>
+      );
+    }
+    const meus = regsH.filter(ehAtleta);
+    const pontos = meus.map((r) => ({ data: r.data, valor: valorHyrox(r) })).filter((p) => p.valor != null);
+    const ultimo = [...meus].sort((a, b) => b.data.localeCompare(a.data)).find((r) => r.dados?.segs);
+    const melhorV = pontos.length ? Math.min(...pontos.map((p) => p.valor)) : null;
+    return (
+      <>
+        <BlocoHy titulo="Evolução nos simulados" icone={<Trophy size={18} color="#E4DE00" />} ajuda="Tempo total de cada simulado completo.">
+          <GraficoEvolucao tipo={grafico} pontos={pontos} formatar={fmtTempo} menorMelhor />
+          <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+            <MiniStat rotulo="Simulados" valor={meus.length} />
+            <MiniStat rotulo="Melhor total" valor={melhorV != null ? fmtTempo(melhorV) : "—"} />
+          </div>
+        </BlocoHy>
+        {ultimo && (
+          <BlocoHy titulo="Último simulado x equipe" icone={<Target size={18} color="#E4DE00" />} ajuda={`${ultimo.nome} · ${dataCurtaHy(ultimo.data)} (amarelo = você, cinza = média da equipe)`}>
+            {SEGMENTOS_HYROX.map((nome, i) => {
+              const v = ultimo.dados.segs[i];
+              if (typeof v !== "number") return null;
+              const m = media(regsH.map((r) => r.dados?.segs?.[i]).filter((x) => typeof x === "number"));
+              const mx = Math.max(v, m || 0, 1);
+              return (
+                <div key={nome} style={{ marginTop: i ? 9 : 0 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>
+                    <span style={{ color: "#F1EFE9", fontWeight: 600 }}>{nome}</span>
+                    <span style={{ fontFamily: "'JetBrains Mono', monospace", color: "#E4DE00", fontWeight: 800 }}>{fmtTempo(v)} <span style={{ color: "#8E8F96", fontWeight: 500 }}>/ {fmtTempo(m)}</span></span>
+                  </div>
+                  <div style={{ height: 5, background: "#26272B", borderRadius: 3, marginTop: 3, overflow: "hidden" }}><div style={{ width: `${(v / mx) * 100}%`, height: "100%", background: "#E4DE00" }} /></div>
+                  <div style={{ height: 3, background: "#26272B", borderRadius: 3, marginTop: 2, overflow: "hidden" }}><div style={{ width: `${((m || 0) / mx) * 100}%`, height: "100%", background: "#8E8F96" }} /></div>
+                </div>
+              );
+            })}
+          </BlocoHy>
+        )}
+      </>
+    );
+  };
+
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+        {resumo.map((s) => <MiniStat key={s.rotulo} rotulo={s.rotulo} valor={s.valor} />)}
+      </div>
+
+      {segmentoToggle(modo, (v) => { setModo(v); setGrafico(v === "equipe" ? "barras" : "linha"); }, [["equipe", "Equipe"], ["individual", "Individual"]])}
+      {segmentoToggle(tema, setTema, [["workouts", "Workouts"], ["corrida", "Corrida"], ["hyrox", "Hyrox"]])}
+
+      {modo === "individual" && atletas.length > 0 && (
+        <Field label="Atleta">
+          <Select value={atletaAtivo} onChange={(e) => setAtletaSel(e.target.value)}>
+            {atletas.map((a) => <option key={a} value={a}>{a}</option>)}
+          </Select>
+        </Field>
+      )}
+      {modo === "equipe" && temEquipes && segmentoToggle(agrupar, setAgrupar, [["atletas", "Por atleta"], ["equipes", "Por equipe"]])}
+
+      {blocoPeriodo}
+      {segmentoToggle(grafico, setGrafico, [["barras", "Gráfico de barras"], ["linha", "Gráfico em linha"]])}
+
+      {tema === "workouts" && renderWorkouts()}
+      {tema === "corrida" && renderCorrida()}
+      {tema === "hyrox" && renderHyrox()}
+    </div>
+  );
+}
+
+/* ---------------------------- formulário de registro ---------------------------- */
+function RegistroHybridForm({ tipo, sessao, nomesSugeridos, salvando, onSalvar, onCancelar }) {
+  const [f, setF] = useState({
+    data: dataISOLocal(new Date()), nome: "", aptidao: "", evento: "", formato: "FOR TIME", tempo: "", reps: "", rx: "RX",
+    descricao: "", carga: "", obs: "", tipoCorrida: TIPOS_CORRIDA[0], km: "", fc: "", categoria: CATEGORIAS_HYROX[0],
+    segs: SEGMENTOS_HYROX.map(() => ""),
+  });
+  const [erro, setErro] = useState("");
+  const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+
+  const totalHyrox = f.segs.map(parseTempo).reduce((s, v) => s + (v || 0), 0);
+  const preenchidos = f.segs.filter((s) => parseTempo(s) != null).length;
+
+  const confirmar = () => {
+    const base = { tipo, atleta: sessao.atleta, equipe: sessao.equipe, data: f.data };
+    if (!f.data) return setErro("Informe a data.");
+    if (tipo === "prova" || tipo === "treino") {
+      if (!f.nome.trim()) return setErro("Informe o nome do workout.");
+      if (!f.aptidao) return setErro("Escolha a aptidão principal do workout.");
+      const amrap = f.formato === "AMRAP";
+      const tempoSeg = parseTempo(f.tempo);
+      const reps = Number(String(f.reps).replace(",", "."));
+      if (amrap && (!f.reps.trim() || isNaN(reps))) return setErro("Informe as repetições (ex: 142).");
+      if (!amrap && tempoSeg == null) return setErro("Informe o tempo no formato mm:ss (ex: 12:45).");
+      return onSalvar({ ...base, nome: f.nome.trim(), dados: {
+        aptidao: f.aptidao, formato: f.formato, rx: f.rx, evento: f.evento.trim(), descricao: f.descricao.trim(), carga: f.carga.trim(), obs: f.obs.trim(),
+        ...(amrap ? { reps } : { tempoSeg }),
+      } });
+    }
+    if (tipo === "corrida") {
+      const km = Number(String(f.km).replace(",", "."));
+      const tempoSeg = parseTempo(f.tempo);
+      if (!km || km <= 0) return setErro("Informe a distância em km.");
+      if (tempoSeg == null || tempoSeg <= 0) return setErro("Informe o tempo no formato mm:ss ou h:mm:ss.");
+      const fc = f.fc.trim() ? Number(f.fc) : null;
+      return onSalvar({ ...base, nome: `${f.tipoCorrida} · ${fmtKm(km)}`, dados: {
+        tipoCorrida: f.tipoCorrida, km, tempoSeg, paceSeg: tempoSeg / km, fc: fc && !isNaN(fc) ? fc : null, obs: f.obs.trim(),
+      } });
+    }
+    // hyrox
+    if (preenchidos === 0) return setErro("Preencha pelo menos um tempo (mm:ss).");
+    if (f.segs.some((s) => s.trim() && parseTempo(s) == null)) return setErro("Há tempo inválido. Use mm:ss (ex: 4:35).");
+    return onSalvar({ ...base, nome: f.nome.trim() || `Simulado HYROX ${f.categoria}`, dados: {
+      categoria: f.categoria, obs: f.obs.trim(), segs: f.segs.map(parseTempo), totalSeg: totalHyrox, completo: preenchidos === SEGMENTOS_HYROX.length,
+    } });
+  };
+
+  const amrap = f.formato === "AMRAP";
+  return (
+    <div>
+      <div style={{ fontSize: 12.5, color: "#9A9A94", marginBottom: 12 }}>Atleta: <b style={{ color: "#E4DE00" }}>{sessao.atleta}</b> · {sessao.equipe}</div>
+      <Field label="Data"><TextInput type="date" value={f.data} onChange={(e) => set("data", e.target.value)} /></Field>
+
+      {(tipo === "prova" || tipo === "treino") && (
+        <>
+          <Field label={tipo === "prova" ? "Workout / prova" : "Workout fechado"}>
+            <TextInput list="hy-nomes" value={f.nome} onChange={(e) => set("nome", e.target.value)} placeholder={tipo === "prova" ? "Ex: Workout 1 – Fran" : "Ex: Murph, Cindy, 5 rounds..."} />
+            <datalist id="hy-nomes">{nomesSugeridos.map((n) => <option key={n} value={n} />)}</datalist>
+          </Field>
+          <Field label="Aptidão principal (organiza os workouts)">
+            <Select value={f.aptidao} onChange={(e) => set("aptidao", e.target.value)}>
+              <option value="">Escolha a aptidão…</option>
+              {APTIDOES_HYBRID.map((o) => <option key={o} value={o}>{o}</option>)}
+            </Select>
+          </Field>
+          {tipo === "prova" && <Field label="Evento (opcional)"><TextInput value={f.evento} onChange={(e) => set("evento", e.target.value)} placeholder="Ex: Campeonato Interno, Open" /></Field>}
+          {tipo === "treino" && <Field label="Descrição do treino (opcional)"><TextArea value={f.descricao} onChange={(e) => set("descricao", e.target.value)} placeholder="Exercícios, reps, cargas..." /></Field>}
+          <div style={{ display: "flex", gap: 10 }}>
+            <div style={{ flex: 1 }}><Field label="Formato"><Select value={f.formato} onChange={(e) => set("formato", e.target.value)}>{FORMATOS.map((o) => <option key={o}>{o}</option>)}</Select></Field></div>
+            <div style={{ flex: 1 }}><Field label="RX / Scaled"><Select value={f.rx} onChange={(e) => set("rx", e.target.value)}><option>RX</option><option>Scaled</option></Select></Field></div>
+          </div>
+          {amrap
+            ? <Field label="Repetições totais"><TextInput inputMode="decimal" value={f.reps} onChange={(e) => set("reps", e.target.value)} placeholder="Ex: 142" /></Field>
+            : <><Field label="Tempo (mm:ss)"><TempoInput value={f.tempo} onChange={(v) => set("tempo", v)} placeholder="Ex: 12:45" /></Field><DicaTempo /></>}
+          <Field label="Carga (opcional)"><TextInput value={f.carga} onChange={(e) => set("carga", e.target.value)} placeholder="Ex: 43 kg / 30 lb" /></Field>
+        </>
+      )}
+
+      {tipo === "corrida" && (
+        <>
+          <Field label="Tipo"><Select value={f.tipoCorrida} onChange={(e) => set("tipoCorrida", e.target.value)}>{TIPOS_CORRIDA.map((o) => <option key={o}>{o}</option>)}</Select></Field>
+          <div style={{ display: "flex", gap: 10 }}>
+            <div style={{ flex: 1 }}><Field label="Distância (km)"><TextInput inputMode="decimal" value={f.km} onChange={(e) => set("km", e.target.value)} placeholder="Ex: 5" /></Field></div>
+            <div style={{ flex: 1 }}><Field label="Tempo total"><TempoInput value={f.tempo} onChange={(v) => set("tempo", v)} placeholder="Ex: 24:30" /></Field></div>
+          </div>
+          <DicaTempo />
+          {parseTempo(f.tempo) && Number(String(f.km).replace(",", ".")) > 0 && (
+            <div style={{ fontSize: 13, color: "#E4DE00", fontWeight: 700, marginBottom: 12 }}>Pace: {fmtPace(parseTempo(f.tempo) / Number(String(f.km).replace(",", ".")))}</div>
+          )}
+          <Field label="FC média (opcional)"><TextInput inputMode="numeric" value={f.fc} onChange={(e) => set("fc", e.target.value)} placeholder="Ex: 165" /></Field>
+        </>
+      )}
+
+      {tipo === "hyrox" && (
+        <>
+          <div style={{ display: "flex", gap: 10 }}>
+            <div style={{ flex: 1 }}><Field label="Categoria"><Select value={f.categoria} onChange={(e) => set("categoria", e.target.value)}>{CATEGORIAS_HYROX.map((o) => <option key={o}>{o}</option>)}</Select></Field></div>
+            <div style={{ flex: 2 }}><Field label="Nome (opcional)"><TextInput value={f.nome} onChange={(e) => set("nome", e.target.value)} placeholder="Ex: Simulado 3" /></Field></div>
+          </div>
+          <div style={{ fontSize: 12, color: "#8E8F96", marginBottom: 8 }}>Tempo de cada parcial: digite só números (435 vira 4:35). Pode deixar em branco o que não fez.</div>
+          {SEGMENTOS_HYROX.map((nome, i) => (
+            <div key={nome} style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 6 }}>
+              <span style={{ flex: 1, fontSize: 12.5, color: ehCorridaHyrox(i) ? "#4B9EEA" : "#F1EFE9", fontWeight: ehCorridaHyrox(i) ? 500 : 700 }}>{nome}</span>
+              <TempoInput value={f.segs[i]} placeholder="mm:ss" style={{ width: 96, padding: "7px 10px" }}
+                onChange={(v) => setF((p) => ({ ...p, segs: p.segs.map((s, j) => (j === i ? v : s)) }))} />
+            </div>
+          ))}
+          <div style={{ fontSize: 14, color: "#E4DE00", fontWeight: 800, margin: "10px 0 14px" }}>
+            Total: {fmtTempo(totalHyrox)} <span style={{ color: "#8E8F96", fontWeight: 500, fontSize: 12 }}>({preenchidos}/{SEGMENTOS_HYROX.length} parciais)</span>
+          </div>
+        </>
+      )}
+
+      <Field label="Observações (opcional)"><TextInput value={f.obs} onChange={(e) => set("obs", e.target.value)} placeholder="Como foi, sensação, ajustes..." /></Field>
+      {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginBottom: 10 }}>{erro}</div>}
+      <div style={{ display: "flex", gap: 10 }}>
+        <GhostButton onClick={onCancelar} style={{ flex: 1 }}>Cancelar</GhostButton>
+        <PrimaryButton onClick={confirmar} disabled={salvando} style={{ flex: 2 }}><Save size={16} /> {salvando ? "Salvando..." : "Salvar"}</PrimaryButton>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------- listas por tipo ---------------------------- */
+function RegistroHybridCard({ r, minha, onExcluir }) {
+  const d = r.dados || {};
+  let destaque = "";
+  let linhas = [];
+  let badges = [];
+  if (r.tipo === "prova" || r.tipo === "treino") {
+    const v = valorWorkout(r);
+    destaque = v == null ? "—" : fmtWorkout(v, d.formato);
+    badges = [d.aptidao, d.formato, d.rx].filter(Boolean);
+    if (d.evento) linhas.push(`Evento: ${d.evento}`);
+    if (d.carga) linhas.push(`Carga: ${d.carga}`);
+    if (d.descricao) linhas.push(d.descricao);
+  } else if (r.tipo === "corrida") {
+    destaque = fmtTempo(d.tempoSeg);
+    badges = [d.tipoCorrida, fmtKm(d.km || 0), fmtPace(d.paceSeg)].filter(Boolean);
+    if (d.fc) linhas.push(`FC média: ${d.fc} bpm`);
+  } else {
+    destaque = fmtTempo(d.totalSeg);
+    badges = [d.categoria, d.completo ? "Completo" : "Parcial"].filter(Boolean);
+    const segs = d.segs || [];
+    const run = segs.filter((_, i) => ehCorridaHyrox(i)).reduce((s, v) => s + (v || 0), 0);
+    const est = segs.filter((_, i) => !ehCorridaHyrox(i)).reduce((s, v) => s + (v || 0), 0);
+    linhas.push(`Corridas: ${fmtTempo(run)} · Estações: ${fmtTempo(est)}`);
+  }
+  if (d.obs) linhas.push(d.obs);
+  return (
+    <div style={{ ...cardHy, borderLeft: `3px solid ${minha ? "#E4DE00" : "#3A3B40"}` }}>
+      <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 14.5, color: "#FFFFFF", fontWeight: 800 }}>{r.nome}</div>
+          <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 3 }}>{r.atleta} · {r.equipe} · {dataCurtaHy(r.data)}</div>
+        </div>
+        <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 22, color: "#E4DE00", letterSpacing: "0.03em", lineHeight: 1 }}>{destaque}</div>
+        <button onClick={() => onExcluir(r)} title="Excluir" style={{ background: "none", border: "none", color: "#8E8F96", cursor: "pointer", padding: 2 }}><Trash2 size={15} /></button>
+      </div>
+      {badges.length > 0 && <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginTop: 8 }}>{badges.map((b) => <Badge key={b}>{b}</Badge>)}</div>}
+      {linhas.map((l, i) => <div key={i} style={{ fontSize: 12, color: "#9A9A94", marginTop: 6, lineHeight: 1.4, whiteSpace: "pre-wrap" }}>{l}</div>)}
+    </div>
+  );
+}
+
+/* =================================================================
+   GRADUAÇÃO HYBRID · níveis (Básico, Intermediário, Avançado...) com requisitos por aptidão.
+   Para subir de nível é preciso cumprir TODOS os requisitos do nível anterior.
+   Testes valem por 6 meses (validade configurável): depois é hora de refazer.
+================================================================= */
+const APTIDOES_HYBRID = ["Empurrar", "Puxar", "Resistência muscular", "Resistência cardiovascular", "Potência", "Core", "Condicionamento", "Força", "Agilidade", "Skill"];
+const CORES_NIVEL = ["#4CAF6D", "#4B9EEA", "#9B6BD9", "#FF8A3D", "#E4DE00", "#E6483F", "#F1EFE9", "#8E8F96"];
+const TIPOS_REQ = {
+  reps_min: "Repetições mínimas",
+  tempo_max: "Fazer em até (tempo)",
+  tempo_min: "Aguentar pelo menos (tempo)",
+  feito: "Completar (sim/não)",
+};
+const GRAD_PADRAO = {
+  validadeMeses: 6,
+  niveis: [
+    {
+      id: "basico", nome: "Básico", cor: "#4CAF6D",
+      reqs: [
+        { id: "b1", aptidao: "Empurrar", nome: "Push up", tipo: "reps_min", meta: 20, detalhe: "Padrão" },
+        { id: "b2", aptidao: "Puxar", nome: "Pull up", tipo: "reps_min", meta: 5, detalhe: "Strict" },
+        { id: "b3", aptidao: "Resistência muscular", nome: "Squats", tipo: "tempo_max", meta: 180, detalhe: "200 squats em até 3 min" },
+        { id: "b4", aptidao: "Resistência cardiovascular", nome: "Corrida contínua 5 km", tipo: "feito", meta: null, detalhe: "5 km sem parar (tempo é opcional)" },
+        { id: "b5", aptidao: "Potência", nome: "Corrida de velocidade 3,2 km", tipo: "tempo_max", meta: 1080, estrito: true, detalhe: "3,2 km abaixo de 18 min" },
+        { id: "b6", aptidao: "Core", nome: "Prancha", tipo: "tempo_min", meta: 120, detalhe: "Segurar 2 min" },
+        { id: "b7", aptidao: "Condicionamento", nome: "30 Burpees", tipo: "tempo_max", meta: 480, detalhe: "30 burpees em até 8 min" },
+      ],
+    },
+    { id: "intermediario", nome: "Intermediário", cor: "#4B9EEA", reqs: [] },
+    { id: "avancado", nome: "Avançado", cor: "#9B6BD9", reqs: [] },
+  ],
+};
+
+const DIA_MS = 86400000;
+function cumpreRequisito(req, d) {
+  d = d || {};
+  if (req.tipo === "feito") return d.feito === true;
+  const v = d.valor;
+  if (typeof v !== "number" || isNaN(v) || typeof req.meta !== "number") return false;
+  if (req.tipo === "reps_min" || req.tipo === "tempo_min") return v >= req.meta;
+  if (req.tipo === "tempo_max") return req.estrito ? v < req.meta : v <= req.meta;
+  return false;
+}
+function fmtMetaReq(req) {
+  if (req.tipo === "feito") return "Completar";
+  if (typeof req.meta !== "number") return "Defina a meta";
+  if (req.tipo === "reps_min") return `${req.meta} reps ou mais`;
+  if (req.tipo === "tempo_min") return `mínimo ${fmtTempo(req.meta)}`;
+  return req.estrito ? `abaixo de ${fmtTempo(req.meta)}` : `em até ${fmtTempo(req.meta)}`;
+}
+function fmtResultadoReq(req, d) {
+  d = d || {};
+  if (req.tipo === "feito") return typeof d.valor === "number" ? `Feito · ${fmtTempo(d.valor)}` : "Feito";
+  if (typeof d.valor !== "number") return "—";
+  return req.tipo === "reps_min" ? `${d.valor} reps` : fmtTempo(d.valor);
+}
+const corTextoSobre = (hex) => {
+  const h = String(hex || "#888").replace("#", "");
+  const n = parseInt(h.length === 3 ? h.split("").map((c) => c + c).join("") : h, 16);
+  const lum = (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+  return lum > 0.6 ? "#0A0A0A" : "#FFFFFF";
+};
+const dataMs = (iso) => new Date(`${iso}T12:00:00`).getTime();
+
+// Calcula níveis, requisitos e validade de um atleta
+function calcularGraduacao(cfg, registros, atleta, agora = Date.now()) {
+  const validade = (cfg.validadeMeses || 6) * 30.4375 * DIA_MS;
+  const meus = registros.filter((r) => r.tipo === "teste" && normalizarTexto(r.atleta) === normalizarTexto(atleta));
+  const niveis = cfg.niveis.map((n) => ({
+    ...n,
+    reqs: (n.reqs || []).map((rq) => {
+      const tent = meus.filter((t) => t.dados && t.dados.reqId === rq.id).sort((a, b) => b.data.localeCompare(a.data) || String(b.criadoEm).localeCompare(String(a.criadoEm)));
+      const oks = tent.filter((t) => cumpreRequisito(rq, t.dados));
+      const ult = oks[0];
+      const venceMs = ult ? dataMs(ult.data) + validade : null;
+      let melhor = null;
+      tent.forEach((t) => {
+        const v = t.dados && t.dados.valor;
+        if (typeof v !== "number") return;
+        if (melhor === null) melhor = t;
+        else if (rq.tipo === "tempo_max" ? v < melhor.dados.valor : v > melhor.dados.valor) melhor = t;
+      });
+      return { req: rq, tentativas: tent, cumprido: !!ult, vigente: !!ult && agora <= venceMs, dataOk: ult ? ult.data : null, venceMs, melhor: ult ? (rq.tipo === "feito" ? ult : melhor) : melhor };
+    }),
+  }));
+  let nivelHist = -1, nivelVig = -1, travaH = false, travaV = false;
+  // nível sem requisitos antes de um nível com requisitos (ex.: "Iniciante") é ponto de partida: conta como concluído.
+  // Nível sem requisitos no fim da escada = "em desenvolvimento": ninguém o alcança ainda.
+  const ultimoComReq = niveis.reduce((m, n, i) => (n.reqs.length ? i : m), -1);
+  niveis.forEach((n, i) => {
+    const tem = n.reqs.length > 0;
+    const inicial = !tem && i < ultimoComReq;
+    n.completo = inicial || (tem && n.reqs.every((x) => x.cumprido));
+    n.completoVigente = inicial || (tem && n.reqs.every((x) => x.vigente));
+    n.cumpridosVig = n.reqs.filter((x) => x.vigente).length;
+    n.cumpridos = n.reqs.filter((x) => x.cumprido).length;
+    if (!travaH && n.completo) nivelHist = i; else travaH = true;
+    if (!travaV && n.completoVigente) nivelVig = i; else travaV = true;
+  });
+  niveis.forEach((n, i) => { n.liberado = i <= nivelHist + 1; });
+  const retestePendente = nivelHist > nivelVig;
+  let venceMs = null;
+  for (let i = 0; i <= nivelVig; i++) niveis[i].reqs.forEach((x) => { if (x.venceMs && (venceMs === null || x.venceMs < venceMs)) venceMs = x.venceMs; });
+  return { niveis, nivelHist, nivelVig, retestePendente, venceMs, proximo: niveis[nivelVig + 1] || null };
+}
+
+/* ---------------------------- banco: configuração dos níveis ---------------------------- */
+async function hybridConfigObterDb(codigo) {
+  const { data, error } = await supabase.rpc("hybrid_config_obter", { p_codigo: codigo });
+  if (error) { console.error(error); return null; }
+  return data && Array.isArray(data.niveis) ? data : null;
+}
+async function hybridConfigSalvarDb(senha, cfg) {
+  const { data, error } = await supabase.rpc("hybrid_config_salvar", { p_senha: senha, p_config: cfg });
+  if (error) { console.error(error); return false; }
+  return !!data;
+}
+async function hybridValidarSenhaDb(senha) {
+  const { data, error } = await supabase.rpc("hybrid_validar_senha", { p_senha: senha });
+  if (error) { console.error(error); return false; }
+  return !!data;
+}
+
+/* ---------------------------- faixa (visual de graduação) ---------------------------- */
+function FaixaGraduacao({ cor, nome, listras = 0, total = 0 }) {
+  const n = Math.min(Math.max(total, 0), 9);
+  return (
+    <div style={{ display: "flex", height: 44, borderRadius: 10, overflow: "hidden", boxShadow: "0 4px 14px rgba(0,0,0,0.4)", border: "1px solid rgba(255,255,255,0.12)" }}>
+      <div style={{ flex: 1, background: cor, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'Outfit', sans-serif", fontSize: 19, color: corTextoSobre(cor), letterSpacing: "0.02em" }}>{nome}</div>
+      <div style={{ minWidth: 64, background: "#0A0A0A", display: "flex", alignItems: "center", justifyContent: "center", gap: 4, padding: "0 10px" }}>
+        {Array.from({ length: n }).map((_, i) => <span key={i} style={{ width: 5, height: 26, borderRadius: 2, background: i < listras ? "#F1EFE9" : "#34353B" }} />)}
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------- formulário de teste ---------------------------- */
+function TesteHybridForm({ alvo, sessao, coach, atletas, salvando, onSalvar, onCancelar }) {
+  const { req, nivel } = alvo;
+  const [atleta, setAtleta] = useState(sessao.atleta);
+  const [data, setData] = useState(dataISOLocal(new Date()));
+  const [reps, setReps] = useState("");
+  const [tempo, setTempo] = useState("");
+  const [feito, setFeito] = useState(false);
+  const [obs, setObs] = useState("");
+  const [erro, setErro] = useState("");
+  const valor = req.tipo === "reps_min" ? (reps.trim() === "" ? null : Number(String(reps).replace(",", "."))) : parseTempo(tempo);
+  const dados = { feito: req.tipo === "feito" ? feito : undefined, valor: typeof valor === "number" && !isNaN(valor) ? valor : undefined };
+  const atingiu = cumpreRequisito(req, dados);
+  const salvar = () => {
+    if (!atleta.trim()) return setErro("Informe o atleta.");
+    if (req.tipo === "reps_min" && (dados.valor === undefined)) return setErro("Informe as repetições.");
+    if ((req.tipo === "tempo_max" || req.tipo === "tempo_min") && dados.valor === undefined) return setErro("Informe o tempo (digite só números: 345 vira 3:45).");
+    onSalvar({ atleta: atleta.trim(), data, nome: req.nome, dados: { reqId: req.id, nivelId: nivel.id, valor: dados.valor, feito: req.tipo === "feito" ? feito : undefined, por: coach ? "coach" : "atleta", obs: obs.trim() } });
+  };
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+        <span style={{ background: nivel.cor, color: corTextoSobre(nivel.cor), fontSize: 11, fontWeight: 800, borderRadius: 999, padding: "3px 10px" }}>{nivel.nome}</span>
+        <span style={{ fontSize: 12, color: "#8E8F96" }}>{req.aptidao}</span>
+      </div>
+      <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 22, color: "#FFFFFF" }}>{req.nome}</div>
+      <div style={{ fontSize: 13.5, color: "#E4DE00", fontWeight: 700, marginTop: 4 }}>Meta: {fmtMetaReq(req)}</div>
+      {req.detalhe && <div style={{ fontSize: 12.5, color: "#B9BABF", marginTop: 2, marginBottom: 14 }}>{req.detalhe}</div>}
+      {coach ? (
+        <Field label="Atleta (você está no modo treinador)">
+          <TextInput list="gr-atletas" value={atleta} onChange={(e) => setAtleta(e.target.value)} />
+          <datalist id="gr-atletas">{atletas.map((a) => <option key={a} value={a} />)}</datalist>
+        </Field>
+      ) : <div style={{ fontSize: 12.5, color: "#9A9BA2", marginBottom: 10 }}>Atleta: <b style={{ color: "#E4DE00" }}>{sessao.atleta}</b></div>}
+      <Field label="Data do teste"><TextInput type="date" value={data} onChange={(e) => setData(e.target.value)} style={estiloDataHora} /></Field>
+      {req.tipo === "reps_min" && <Field label="Repetições feitas"><TextInput inputMode="numeric" value={reps} onChange={(e) => setReps(e.target.value)} placeholder="Ex: 22" /></Field>}
+      {(req.tipo === "tempo_max" || req.tipo === "tempo_min") && <><Field label="Tempo (mm:ss)"><TempoInput value={tempo} onChange={setTempo} placeholder="Ex: 2:45" /></Field><DicaTempo /></>}
+      {req.tipo === "feito" && (
+        <>
+          <label style={{ display: "flex", alignItems: "center", gap: 10, fontSize: 15, color: "#F1EFE9", fontWeight: 700, marginBottom: 12, cursor: "pointer" }}>
+            <input type="checkbox" checked={feito} onChange={(e) => setFeito(e.target.checked)} style={{ width: 20, height: 20 }} /> Consegui completar
+          </label>
+          <Field label="Tempo (opcional)"><TempoInput value={tempo} onChange={setTempo} placeholder="Ex: 28:30" /></Field>
+        </>
+      )}
+      <Field label="Observações (opcional)"><TextInput value={obs} onChange={(e) => setObs(e.target.value)} placeholder="Como foi, padrão do movimento..." /></Field>
+      <div style={{ fontSize: 14, fontWeight: 800, color: atingiu ? "#4CAF6D" : "#FF8A3D", marginBottom: 12 }}>
+        {atingiu ? "✓ Meta atingida" : (valor != null || req.tipo === "feito") ? "Ainda não atingiu a meta (o teste fica registrado mesmo assim)" : ""}
+      </div>
+      {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginBottom: 10 }}>{erro}</div>}
+      <div style={{ display: "flex", gap: 10 }}>
+        <GhostButton onClick={onCancelar} style={{ flex: 1 }}>Cancelar</GhostButton>
+        <PrimaryButton onClick={salvar} disabled={salvando} style={{ flex: 2 }}><Save size={16} /> {salvando ? "Salvando..." : "Registrar teste"}</PrimaryButton>
+      </div>
+    </div>
+  );
+}
+
+/* ---------------------------- editor de níveis e requisitos (treinador) ---------------------------- */
+function EditorNiveisHybrid({ cfg, salvando, onSalvar, onCancelar }) {
+  const [c, setC] = useState(() => JSON.parse(JSON.stringify(cfg)));
+  const setNivel = (id, k, v) => setC({ ...c, niveis: c.niveis.map((n) => (n.id === id ? { ...n, [k]: v } : n)) });
+  const mover = (i, d) => {
+    const j = i + d;
+    if (j < 0 || j >= c.niveis.length) return;
+    const arr = [...c.niveis]; [arr[i], arr[j]] = [arr[j], arr[i]];
+    setC({ ...c, niveis: arr });
+  };
+  const setReq = (nid, rid, patch) => setC({ ...c, niveis: c.niveis.map((n) => (n.id !== nid ? n : { ...n, reqs: n.reqs.map((r) => (r.id === rid ? { ...r, ...patch } : r)) })) });
+  const rmReq = (nid, rid) => setC({ ...c, niveis: c.niveis.map((n) => (n.id !== nid ? n : { ...n, reqs: n.reqs.filter((r) => r.id !== rid) })) });
+  const addReq = (nid) => setC({ ...c, niveis: c.niveis.map((n) => (n.id !== nid ? n : { ...n, reqs: [...n.reqs, { id: uid(), aptidao: "", nome: "", tipo: "reps_min", meta: null, detalhe: "" }] })) });
+  const addNivel = () => setC({ ...c, niveis: [...c.niveis, { id: uid(), nome: "Novo nível", cor: CORES_NIVEL[c.niveis.length % CORES_NIVEL.length], reqs: [] }] });
+  const rmNivel = (n) => { if (window.confirm(`Remover o nível "${n.nome}" e seus requisitos? (Os testes já registrados não são apagados.)`)) setC({ ...c, niveis: c.niveis.filter((x) => x.id !== n.id) }); };
+  const salvar = () => {
+    const limpo = { ...c, niveis: c.niveis.map((n) => ({ ...n, nome: n.nome.trim() || "Nível", reqs: n.reqs.filter((r) => r.nome.trim()).map((r) => ({ ...r, nome: r.nome.trim(), aptidao: (r.aptidao || "").trim(), detalhe: (r.detalhe || "").trim() })) })) };
+    onSalvar(limpo);
+  };
+  const sub = { fontSize: 11, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.1em", margin: "14px 0 6px" };
+  return (
+    <div>
+      <div style={{ fontSize: 12.5, color: "#B9BABF", lineHeight: 1.55, marginBottom: 12 }}>
+        A ordem de cima para baixo é a ordem da graduação: o aluno só libera um nível depois de cumprir <b>todos</b> os requisitos do anterior. Use ↑ ↓ para encaixar novos níveis (Elite acima, Iniciante abaixo...).
+      </div>
+      <Field label="Validade dos testes (meses) — depois disso é hora de refazer">
+        <TextInput inputMode="numeric" value={String(c.validadeMeses ?? 6)} onChange={(e) => setC({ ...c, validadeMeses: Math.max(1, Number(e.target.value.replace(/\D/g, "")) || 1) })} />
+      </Field>
+      {c.niveis.map((n, i) => (
+        <div key={n.id} style={{ background: "#1C1D20", border: `1px solid ${n.cor}88`, borderLeft: `5px solid ${n.cor}`, borderRadius: 12, padding: 12, marginTop: 14 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 6, marginBottom: 10 }}>
+            <TextInput value={n.nome} onChange={(e) => setNivel(n.id, "nome", e.target.value)} style={{ flex: 1, fontWeight: 800 }} />
+            <ChevronUp size={22} color={i === 0 ? "#3A3B40" : "#B9BABF"} style={{ cursor: "pointer" }} onClick={() => mover(i, -1)} />
+            <ChevronDown size={22} color={i === c.niveis.length - 1 ? "#3A3B40" : "#B9BABF"} style={{ cursor: "pointer" }} onClick={() => mover(i, 1)} />
+            <Trash2 size={18} color="#E6483F" style={{ cursor: "pointer" }} onClick={() => rmNivel(n)} />
+          </div>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
+            {CORES_NIVEL.map((cor) => <span key={cor} onClick={() => setNivel(n.id, "cor", cor)} style={{ width: 26, height: 26, borderRadius: 13, background: cor, cursor: "pointer", border: n.cor === cor ? "3px solid #FFFFFF" : "2px solid #34353B" }} />)}
+          </div>
+          <div style={sub}>REQUISITOS ({n.reqs.length})</div>
+          {n.reqs.length === 0 && <div style={{ fontSize: 12.5, color: "#8E8F96", marginBottom: 8 }}>Sem requisitos ainda: o nível aparece como "em desenvolvimento".</div>}
+          {n.reqs.map((r) => (
+            <div key={r.id} style={{ background: "#26272C", border: "1px solid #34353B", borderRadius: 10, padding: 10, marginBottom: 8 }}>
+              <div style={{ display: "flex", gap: 8, marginBottom: 8 }}>
+                <TextInput list="gr-apt" value={r.aptidao} onChange={(e) => setReq(n.id, r.id, { aptidao: e.target.value })} placeholder="Aptidão" style={{ flex: 1 }} />
+                <Trash2 size={18} color="#E6483F" style={{ cursor: "pointer", alignSelf: "center" }} onClick={() => rmReq(n.id, r.id)} />
+              </div>
+              <TextInput value={r.nome} onChange={(e) => setReq(n.id, r.id, { nome: e.target.value })} placeholder="Exercício / teste (ex: Pull up)" style={{ marginBottom: 8 }} />
+              <Select value={r.tipo} onChange={(e) => setReq(n.id, r.id, { tipo: e.target.value, meta: null })} style={{ marginBottom: 8 }}>
+                {Object.entries(TIPOS_REQ).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+              </Select>
+              {r.tipo === "reps_min" && <TextInput inputMode="numeric" value={r.meta == null ? "" : String(r.meta)} onChange={(e) => setReq(n.id, r.id, { meta: e.target.value.trim() === "" ? null : Number(e.target.value.replace(/\D/g, "")) })} placeholder="Repetições mínimas" style={{ marginBottom: 8 }} />}
+              {(r.tipo === "tempo_max" || r.tipo === "tempo_min") && <TempoInput value={r.meta == null ? "" : fmtTempo(r.meta)} onChange={(v) => setReq(n.id, r.id, { meta: v ? parseTempo(v) : null })} placeholder="Tempo da meta (digite só números)" style={{ marginBottom: 8 }} />}
+              {r.tipo === "tempo_max" && (
+                <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "#B9BABF", marginBottom: 8, cursor: "pointer" }}>
+                  <input type="checkbox" checked={!!r.estrito} onChange={(e) => setReq(n.id, r.id, { estrito: e.target.checked })} /> "Sub": precisa ser abaixo do tempo (não igual)
+                </label>
+              )}
+              <TextInput value={r.detalhe || ""} onChange={(e) => setReq(n.id, r.id, { detalhe: e.target.value })} placeholder="Detalhe / padrão (ex: Strict, 200 reps)" />
+            </div>
+          ))}
+          <GhostButton onClick={() => addReq(n.id)} style={{ width: "100%" }}><Plus size={14} /> Requisito</GhostButton>
+        </div>
+      ))}
+      <datalist id="gr-apt">{APTIDOES_HYBRID.map((a) => <option key={a} value={a} />)}</datalist>
+      <GhostButton onClick={addNivel} style={{ width: "100%", marginTop: 14 }}><Plus size={15} /> Novo nível (Elite, Iniciante...)</GhostButton>
+      <PrimaryButton onClick={salvar} disabled={salvando} style={{ width: "100%", marginTop: 12 }}><Save size={16} /> {salvando ? "Salvando..." : "Salvar graduação"}</PrimaryButton>
+    </div>
+  );
+}
+
+/* ---------------------------- aba GRADUAÇÃO ---------------------------- */
+function GraduacaoHybrid({ cfg, registros, sessao, coach, onTeste, onEditar, onAtivarCoach, onSairCoach, onExcluir }) {
+  const [abertos, setAbertos] = useState({});
+  const [tentAbertas, setTentAbertas] = useState({});
+  const g = calcularGraduacao(cfg, registros, sessao.atleta);
+  const nivelAtual = g.nivelVig >= 0 ? g.niveis[g.nivelVig] : null;
+  const alvo = g.proximo;
+  const fmtData = (ms) => new Date(ms).toLocaleDateString("pt-BR");
+  const diasAte = (ms) => Math.ceil((ms - Date.now()) / DIA_MS);
+  const abertoPadrao = (n, i) => abertos[n.id] ?? (alvo ? n.id === alvo.id : i === g.niveis.length - 1);
+
+  // mural: quem está em cada nível
+  const nomes = [...new Map(registros.map((r) => [normalizarTexto(r.atleta), r.atleta])).values()];
+  const mural = nomes.map((nm) => ({ nome: nm, grad: calcularGraduacao(cfg, registros, nm) }));
+  const grupos = [...cfg.niveis.map((n, i) => ({ nivel: n, idx: i, pessoas: mural.filter((m) => m.grad.nivelVig === i) })).reverse(), { nivel: null, idx: -1, pessoas: mural.filter((m) => m.grad.nivelVig === -1) }];
+
+  return (
+    <div>
+      {/* Sua graduação */}
+      <div style={{ ...cardHy, padding: 16, borderTop: `4px solid ${nivelAtual ? nivelAtual.cor : "#3A3B40"}` }}>
+        <div style={{ fontSize: 11.5, fontWeight: 800, color: "#9A9BA2", letterSpacing: "0.12em", marginBottom: 10 }}>SUA GRADUAÇÃO · {sessao.atleta.toUpperCase()}</div>
+        <FaixaGraduacao cor={nivelAtual ? nivelAtual.cor : "#4A4B52"} nome={nivelAtual ? nivelAtual.nome : "Em formação"} listras={alvo ? alvo.cumpridosVig : 0} total={alvo ? alvo.reqs.length : 0} />
+        <div style={{ marginTop: 12, fontSize: 14.5, color: "#E6E4DE", lineHeight: 1.55 }}>
+          {alvo && alvo.reqs.length > 0 ? (
+            <>Próximo: <b style={{ color: alvo.cor }}>{alvo.nome}</b> · <b>{alvo.cumpridosVig}</b> de {alvo.reqs.length} requisitos cumpridos</>
+          ) : alvo ? (<>O nível <b style={{ color: alvo.cor }}>{alvo.nome}</b> ainda está em desenvolvimento.</>) : (<>Você chegou ao topo da graduação. 🏆</>)}
+        </div>
+        {g.retestePendente && <div style={{ marginTop: 10, background: "rgba(255,138,61,0.12)", border: "1px solid #FF8A3D88", borderRadius: 10, padding: "9px 12px", fontSize: 13, color: "#FFB27A", lineHeight: 1.5 }}>⏳ Reteste pendente: alguns testes passaram de {cfg.validadeMeses} meses. Refaça os requisitos marcados em laranja para recuperar seu nível.</div>}
+        {g.venceMs && !g.retestePendente && <div style={{ marginTop: 10, fontSize: 12.5, color: "#9A9BA2" }}>Reteste até <b style={{ color: "#F1EFE9" }}>{fmtData(g.venceMs)}</b> ({diasAte(g.venceMs)} dias) · refaça os testes a cada {cfg.validadeMeses} meses.</div>}
+      </div>
+
+      {/* Escada de níveis */}
+      <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 17, color: "#FFFFFF", margin: "20px 0 10px" }}>Níveis e requisitos</div>
+      {g.niveis.map((n, i) => {
+        const aberto = abertoPadrao(n, i);
+        const completo = n.completoVigente;
+        return (
+          <div key={n.id} style={{ ...cardHy, padding: 0, overflow: "hidden", borderLeft: `5px solid ${n.cor}`, opacity: n.liberado || coach ? 1 : 0.8 }}>
+            <button onClick={() => setAbertos({ ...abertos, [n.id]: !aberto })} style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, background: "none", border: "none", cursor: "pointer", padding: "14px 14px", textAlign: "left" }}>
+              <span style={{ flex: 1, minWidth: 0 }}>
+                <span style={{ display: "block", fontFamily: "'Outfit', sans-serif", fontSize: 18, color: "#FFFFFF" }}>{n.nome}</span>
+                <span style={{ display: "block", fontSize: 12.5, color: "#9A9BA2", marginTop: 2 }}>
+                  {n.reqs.length === 0 ? "Em desenvolvimento" : completo ? "✓ Nível concluído" : !n.liberado ? `🔒 Conclua ${g.niveis[i - 1] ? g.niveis[i - 1].nome : "o anterior"} para liberar` : `${n.cumpridosVig} de ${n.reqs.length} requisitos`}
+                </span>
+              </span>
+              {n.reqs.length > 0 && <span style={{ fontSize: 12, fontWeight: 800, color: corTextoSobre(n.cor), background: n.cor, borderRadius: 999, padding: "3px 10px" }}>{n.cumpridosVig}/{n.reqs.length}</span>}
+              {aberto ? <ChevronUp size={20} color="#B9BABF" /> : <ChevronDown size={20} color="#B9BABF" />}
+            </button>
+            {aberto && (
+              <div style={{ padding: "0 12px 12px" }}>
+                {n.reqs.length === 0 && <div style={{ fontSize: 13, color: "#8E8F96", padding: "4px 2px 6px" }}>O treinador ainda vai definir os requisitos deste nível.</div>}
+                {n.reqs.map((x) => {
+                  const rq = x.req;
+                  const estado = x.vigente ? "ok" : x.cumprido ? "vencido" : "pendente";
+                  const cor = estado === "ok" ? "#4CAF6D" : estado === "vencido" ? "#FF8A3D" : "#6F7076";
+                  const tAberta = !!tentAbertas[rq.id];
+                  return (
+                    <div key={rq.id} style={{ background: "#26272C", border: `1px solid ${estado === "pendente" ? "#34353B" : cor + "88"}`, borderRadius: 12, padding: "11px 12px", marginTop: 8 }}>
+                      <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
+                        <span style={{ width: 24, height: 24, borderRadius: 12, background: estado === "pendente" ? "transparent" : cor, border: `2px solid ${cor}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, marginTop: 1 }}>
+                          {estado === "ok" && <Check size={14} color="#0A0A0A" />}
+                          {estado === "vencido" && <span style={{ fontSize: 12 }}>⏳</span>}
+                        </span>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontSize: 10.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.08em", textTransform: "uppercase" }}>{rq.aptidao || "Aptidão"}</div>
+                          <div style={{ fontSize: 16, fontWeight: 700, color: "#FFFFFF", marginTop: 2 }}>{rq.nome}</div>
+                          <div style={{ fontSize: 13, color: "#D0D1D6", marginTop: 2 }}>Meta: <b>{fmtMetaReq(rq)}</b>{rq.detalhe ? <span style={{ color: "#9A9BA2" }}> · {rq.detalhe}</span> : null}</div>
+                          {x.melhor && <div style={{ fontSize: 12.5, color: "#B9BABF", marginTop: 4 }}>Melhor: <b style={{ color: "#F1EFE9" }}>{fmtResultadoReq(rq, x.melhor.dados)}</b> · {dataCurtaHy(x.melhor.data)}{x.melhor.dados && x.melhor.dados.por === "coach" ? " · ✓ treinador" : ""}</div>}
+                          {estado === "ok" && x.venceMs && <div style={{ fontSize: 12, color: "#4CAF6D", marginTop: 3 }}>Vale até {fmtData(x.venceMs)}</div>}
+                          {estado === "vencido" && <div style={{ fontSize: 12, color: "#FF8A3D", marginTop: 3, fontWeight: 700 }}>Venceu em {fmtData(x.venceMs)} · refaça o teste</div>}
+                        </div>
+                      </div>
+                      <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
+                        {(n.liberado || coach) && <button onClick={() => onTeste(rq, n)} style={{ flex: 1, cursor: "pointer", background: estado === "ok" ? "none" : "#E4DE00", color: estado === "ok" ? "#E4DE00" : "#0A0A0A", border: "1px solid #E4DE00", borderRadius: 10, padding: "9px 10px", fontSize: 13.5, fontWeight: 800 }}>{estado === "ok" ? "Refazer teste" : estado === "vencido" ? "Refazer agora" : "Registrar teste"}</button>}
+                        {x.tentativas.length > 0 && <button onClick={() => setTentAbertas({ ...tentAbertas, [rq.id]: !tAberta })} style={{ cursor: "pointer", background: "none", border: "1px solid #3A3B40", color: "#B9BABF", borderRadius: 10, padding: "9px 12px", fontSize: 12.5, fontWeight: 700 }}>{tAberta ? "Ocultar" : `Tentativas (${x.tentativas.length})`}</button>}
+                      </div>
+                      {tAberta && x.tentativas.map((t) => (
+                        <div key={t.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "#D0D1D6", padding: "6px 0", borderTop: "1px solid #34353B", marginTop: 6 }}>
+                          <span style={{ width: 52, color: "#8E8F96" }}>{dataCurtaHy(t.data)}</span>
+                          <span style={{ flex: 1 }}><b>{fmtResultadoReq(rq, t.dados)}</b> {cumpreRequisito(rq, t.dados) ? <span style={{ color: "#4CAF6D" }}>✓</span> : <span style={{ color: "#8E8F96" }}>não atingiu</span>}{t.dados && t.dados.por === "coach" ? " · treinador" : ""}</span>
+                          <Trash2 size={14} color="#8E8F96" style={{ cursor: "pointer" }} onClick={() => onExcluir(t)} />
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      {/* Quem está com você */}
+      <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 17, color: "#FFFFFF", margin: "24px 0 4px" }}>Quem está com você</div>
+      <div style={{ fontSize: 12, color: "#8E8F96", marginBottom: 10 }}>Os graduados da equipe, por nível.</div>
+      {grupos.map(({ nivel, idx, pessoas }) => (
+        <div key={nivel ? nivel.id : "formacao"} style={{ ...cardHy, padding: "12px 14px", borderLeft: `5px solid ${nivel ? nivel.cor : "#4A4B52"}` }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: pessoas.length ? 10 : 0 }}>
+            <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF", flex: 1 }}>{nivel ? nivel.nome : "Em formação"}</span>
+            <span style={{ fontSize: 12, fontWeight: 800, color: "#B9BABF" }}>{pessoas.length}</span>
+          </div>
+          {pessoas.length === 0 ? <div style={{ fontSize: 12, color: "#6F7076", marginTop: 6 }}>Ninguém ainda{nivel ? ". Você pode ser o primeiro!" : "."}</div> : (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {pessoas.map((p) => {
+                const eu = normalizarTexto(p.nome) === normalizarTexto(sessao.atleta);
+                return <span key={p.nome} style={{ fontSize: 13, fontWeight: eu ? 800 : 600, color: eu ? "#0A0A0A" : "#F1EFE9", background: eu ? "#E4DE00" : "#26272C", border: `1px solid ${eu ? "#E4DE00" : "#3A3B40"}`, borderRadius: 999, padding: "5px 11px" }}>{p.nome}{p.grad.retestePendente ? " ⏳" : ""}</span>;
+              })}
+            </div>
+          )}
+        </div>
+      ))}
+
+      {/* Treinador */}
+      <div style={{ marginTop: 22, textAlign: "center" }}>
+        {coach ? (
+          <>
+            <PrimaryButton onClick={onEditar} style={{ width: "100%" }}><SlidersHorizontal size={15} /> Editar níveis e requisitos</PrimaryButton>
+            <button onClick={onSairCoach} style={{ background: "none", border: "none", color: "#8E8F96", fontSize: 12, marginTop: 10, cursor: "pointer", textDecoration: "underline" }}>Sair do modo treinador</button>
+            <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 6 }}>No modo treinador, "Registrar teste" permite escolher qualquer atleta.</div>
+          </>
+        ) : (
+          <button onClick={onAtivarCoach} style={{ background: "none", border: "none", color: "#8E8F96", fontSize: 12.5, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}><Lock size={12} /> Modo treinador</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+
+const INFO_ABAS_HYBRID = {
+  prova: { titulo: "WORKOUTS · TEMPO DE CADA PROVA", ajuda: "Registre o tempo (ou reps) de cada workout de prova.", vazio: "Nenhum tempo de prova registrado ainda." },
+  treino: { titulo: "TREINO ESPECÍFICO", ajuda: "Workouts fechados: use o mesmo nome para comparar a evolução e a equipe.", vazio: "Nenhum treino específico registrado ainda." },
+  corrida: { titulo: "MÉTRICAS DE CORRIDA", ajuda: "Distância, tempo e pace de cada corrida.", vazio: "Nenhuma corrida registrada ainda." },
+  hyrox: { titulo: "SIMULADOS DE HYROX", ajuda: "8 corridas de 1 km + 8 estações, com o tempo de cada parcial.", vazio: "Nenhum simulado registrado ainda." },
+};
+
+function ListaHybrid({ tipo, registros, sessao, onNovo, onExcluir }) {
+  const [soMeus, setSoMeus] = useState(false);
+  const [apt, setApt] = useState("");
+  const info = INFO_ABAS_HYBRID[tipo];
+  const meu = (r) => normalizarTexto(r.atleta) === normalizarTexto(sessao.atleta);
+  const comApt = tipo === "prova" || tipo === "treino";
+  const aptDe = (r) => (r.dados && r.dados.aptidao) || "Sem aptidão";
+  const doTipo = registros.filter((r) => r.tipo === tipo);
+  const aptidoes = comApt ? [...new Set(doTipo.map(aptDe))].sort((x, y) => x.localeCompare(y, "pt-BR")) : [];
+  const lista = doTipo
+    .filter((r) => (!soMeus || meu(r)) && (!apt || aptDe(r) === apt))
+    .sort((x, y) => y.data.localeCompare(x.data) || String(y.criadoEm).localeCompare(String(x.criadoEm)));
+  return (
+    <div>
+      <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 20, color: "#E4DE00", letterSpacing: "0.04em" }}>{info.titulo}</div>
+      <div style={{ fontSize: 12, color: "#8E8F96", margin: "4px 0 12px", lineHeight: 1.4 }}>{info.ajuda}</div>
+      <PrimaryButton onClick={onNovo} style={{ width: "100%", marginBottom: 12 }}><Plus size={16} /> Novo registro</PrimaryButton>
+      <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+        <button onClick={() => setSoMeus(false)} style={chipHy(!soMeus)}>Todos</button>
+        <button onClick={() => setSoMeus(true)} style={chipHy(soMeus)}>Meus</button>
+      </div>
+      {comApt && aptidoes.length > 0 && (
+        <div style={{ display: "flex", gap: 6, overflowX: "auto", marginBottom: 12 }}>
+          <button onClick={() => setApt("")} style={chipHy(apt === "")}>Todas as aptidões</button>
+          {aptidoes.map((x) => <button key={x} onClick={() => setApt(apt === x ? "" : x)} style={chipHy(apt === x)}>{x}</button>)}
+        </div>
+      )}
+      {lista.length === 0 ? <EmptyState text={info.vazio} /> : lista.map((r) => <RegistroHybridCard key={r.id} r={r} minha={meu(r)} onExcluir={onExcluir} />)}
+    </div>
+  );
+}
+
+/* ---------------------------- acesso (código único) ---------------------------- */
+function AcessoHybrid({ onEntrar, erro, entrando, inicial }) {
+  const [codigo, setCodigo] = useState("");
+  const [atleta, setAtleta] = useState(inicial?.atleta || "");
+  const [equipe, setEquipe] = useState(inicial?.equipe || EQUIPE_PADRAO_HYBRID);
+  const enviar = () => { if (codigo.trim() && atleta.trim()) onEntrar({ codigo: codigo.trim(), atleta: atleta.trim(), equipe: equipe.trim() || EQUIPE_PADRAO_HYBRID }); };
+  return (
+    <div style={{ maxWidth: 420, margin: "0 auto", padding: "56px 20px" }}>
+      <div style={{ textAlign: "center", marginBottom: 26 }}>
+        <div style={{ width: 54, height: 54, borderRadius: 12, background: "#E4DE00", display: "inline-flex", alignItems: "center", justifyContent: "center" }}><Trophy size={28} color="#0A0A0A" /></div>
+        <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 30, color: "#FFFFFF", letterSpacing: "0.04em", marginTop: 12, lineHeight: 1 }}>{NOME_PASTA_HYBRID}</div>
+        <div style={{ fontSize: 12, color: "#9A9A94", marginTop: 8, lineHeight: 1.5 }}>Resultados, provas, treinos específicos, corrida e simulados de HYROX da equipe.</div>
+      </div>
+      <Field label="Código de acesso"><TextInput type="password" value={codigo} onChange={(e) => setCodigo(e.target.value)} placeholder="Código da equipe" onKeyDown={(e) => e.key === "Enter" && enviar()} /></Field>
+      <Field label="Seu nome"><TextInput value={atleta} onChange={(e) => setAtleta(e.target.value)} placeholder="Nome e sobrenome" /></Field>
+      <Field label="Equipe"><TextInput value={equipe} onChange={(e) => setEquipe(e.target.value)} placeholder={EQUIPE_PADRAO_HYBRID} /></Field>
+      {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginBottom: 12 }}>{erro}</div>}
+      <PrimaryButton onClick={enviar} disabled={entrando} style={{ width: "100%" }}><Lock size={15} /> {entrando ? "Entrando..." : "Entrar"}</PrimaryButton>
+    </div>
+  );
+}
+
+/* ---------------------------- tela principal da pasta ---------------------------- */
+const ABAS_HYBRID = [
+  { id: "graduacao", label: "Graduação", icon: Trophy },
+  { id: "resultados", label: "Resultados", icon: BarChart3 },
+  { id: "prova", label: "Provas", icon: Timer }, // Workouts + simulados HYROX (sub prova)
+  { id: "treino", label: "Específico", icon: Target },
+  { id: "corrida", label: "Corrida", icon: Activity },
+];
+
+function HybridCantil() {
+  const [sessao, setSessao] = useState(() => lerSessaoHybrid());
+  const [registros, setRegistros] = useState([]);
+  const [carregando, setCarregando] = useState(!!lerSessaoHybrid());
+  const [entrando, setEntrando] = useState(false);
+  const [erroAcesso, setErroAcesso] = useState("");
+  const [aba, setAba] = useState("graduacao");
+  const [novoTipo, setNovoTipo] = useState(null);
+  const [cfg, setCfg] = useState(GRAD_PADRAO);
+  const [coachSenha, setCoachSenha] = useState("");
+  const [testeAlvo, setTesteAlvo] = useState(null);
+  const [editorAberto, setEditorAberto] = useState(false);
+  const [subProva, setSubProva] = useState("workouts");
+  const [salvando, setSalvando] = useState(false);
+  const [toast, setToast] = useState("");
+  const mostrarToast = (m) => { setToast(m); setTimeout(() => setToast(""), 2200); };
+
+  const carregar = useCallback(async (s) => {
+    const r = await hybridListarDb(s.codigo);
+    if (r.erro === "codigo") { salvarSessaoHybrid(null); setSessao(null); setErroAcesso("O código mudou. Digite o novo código."); return false; }
+    if (r.erro) { setErroAcesso("Sem conexão com o banco. Tente de novo."); return false; }
+    setRegistros(r.dados);
+    return true;
+  }, []);
+
+  useEffect(() => {
+    if (!sessao) { setCarregando(false); return; }
+    (async () => { await carregar(sessao); setCarregando(false); })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aba]);
+
+  useEffect(() => {
+    if (!sessao) return;
+    (async () => { const c = await hybridConfigObterDb(sessao.codigo); if (c) setCfg(c); })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sessao && sessao.codigo]);
+
+  const ativarCoach = async () => {
+    const s = window.prompt("Senha do treinador:");
+    if (!s) return;
+    const ok = await hybridValidarSenhaDb(s);
+    if (ok) { setCoachSenha(s); mostrarToast("Modo treinador ativado"); }
+    else mostrarToast("Senha incorreta (ou falta rodar o hybrid_graduacao.sql)");
+  };
+  const salvarTeste = async (t) => {
+    if (salvando) return;
+    setSalvando(true);
+    const equipe = (registros.find((r) => normalizarTexto(r.atleta) === normalizarTexto(t.atleta)) || {}).equipe || sessao.equipe;
+    const novo = await hybridSalvarDb(sessao.codigo, { tipo: "teste", atleta: t.atleta, equipe, nome: t.nome, data: t.data, dados: t.dados });
+    setSalvando(false);
+    if (!novo) { mostrarToast("Não consegui salvar o teste. Rode o hybrid_graduacao.sql no Supabase."); return; }
+    const bateu = testeAlvo && cumpreRequisito(testeAlvo.req, t.dados);
+    setRegistros((prev) => [novo, ...prev]);
+    setTesteAlvo(null);
+    mostrarToast(bateu ? "Teste registrado: meta atingida! 🎉" : "Teste registrado");
+  };
+  const salvarConfig = async (c) => {
+    setSalvando(true);
+    const ok = await hybridConfigSalvarDb(coachSenha, c);
+    setSalvando(false);
+    if (!ok) { mostrarToast("Não consegui salvar (senha ou falta rodar o hybrid_graduacao.sql)"); return; }
+    setCfg(c);
+    setEditorAberto(false);
+    mostrarToast("Graduação atualizada");
+  };
+
+  const entrar = async (s) => {
+    setEntrando(true);
+    setErroAcesso("");
+    const r = await hybridListarDb(s.codigo);
+    setEntrando(false);
+    if (r.erro === "codigo") return setErroAcesso("Código incorreto.");
+    if (r.erro) return setErroAcesso("Não consegui conectar. Confirme se rodou o hybrid_cantil.sql no Supabase.");
+    salvarSessaoHybrid(s);
+    setRegistros(r.dados);
+    setSessao(s);
+  };
+  const sair = () => { salvarSessaoHybrid(null); setSessao(null); setRegistros([]); };
+
+  const salvar = async (reg) => {
+    if (salvando) return;
+    setSalvando(true);
+    const novo = await hybridSalvarDb(sessao.codigo, reg);
+    setSalvando(false);
+    if (!novo) { mostrarToast("Não consegui salvar. Tente de novo."); return; }
+    setRegistros((prev) => [novo, ...prev]);
+    setNovoTipo(null);
+    mostrarToast("Registro salvo!");
+  };
+  const excluir = async (r) => {
+    const minha = normalizarTexto(r.atleta) === normalizarTexto(sessao.atleta);
+    let senha = "";
+    if (minha) { if (!window.confirm("Excluir este registro?")) return; }
+    else {
+      senha = window.prompt("Só o treinador apaga registro de outro atleta. Senha do treinador:") || "";
+      if (!senha) return;
+    }
+    const ok = await hybridExcluirDb(sessao.codigo, r.id, sessao.atleta, senha);
+    if (ok) { setRegistros((prev) => prev.filter((x) => x.id !== r.id)); mostrarToast("Registro excluído"); }
+    else mostrarToast("Não consegui excluir (senha incorreta?)");
+  };
+
+  const fundo = { background: "#0A0A0A", minHeight: "100vh", fontFamily: "'Inter', sans-serif" };
+  if (!sessao) {
+    return <div style={fundo}><style>{FONT_IMPORT}</style><AcessoHybrid onEntrar={entrar} erro={erroAcesso} entrando={entrando} inicial={lerSessaoHybrid()} /></div>;
+  }
+  const nomesSugeridos = [...new Set(registros.filter((r) => r.tipo === "prova" || r.tipo === "treino").map((r) => r.nome))];
+  return (
+    <div onFocus={rolarCampoParaVisivel} style={fundo}>
+      <style>{FONT_IMPORT}</style>
+      <div style={{ padding: "20px 16px 10px", borderBottom: "1px solid #222" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", maxWidth: 640, margin: "0 auto" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ width: 38, height: 38, borderRadius: 8, background: "#E4DE00", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}><Trophy size={20} color="#0A0A0A" /></div>
+            <div>
+              <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 22, color: "#FFFFFF", letterSpacing: "0.03em", lineHeight: 1 }}>HYBRID</div>
+              <div style={{ fontSize: 10, color: "#E4DE00", letterSpacing: "0.4em", marginTop: 3 }}>CANTIL</div>
+            </div>
+          </div>
+          <div style={{ textAlign: "right" }}>
+            <div style={{ fontSize: 12, color: "#F1EFE9", fontWeight: 700 }}>{sessao.atleta}</div>
+            <button onClick={sair} style={{ background: "none", border: "none", color: "#8E8F96", fontSize: 11, cursor: "pointer", padding: 0 }}>Sair</button>
+          </div>
+        </div>
+      </div>
+
+      <div style={{ padding: "16px 16px 100px", maxWidth: 640, margin: "0 auto" }}>
+        {carregando ? <Spinner /> : (
+          <>
+            {erroAcesso && <div style={{ color: "#FF8A3D", fontSize: 12.5, marginBottom: 10 }}>{erroAcesso}</div>}
+            {aba === "graduacao" ? (
+              <GraduacaoHybrid cfg={cfg} registros={registros} sessao={sessao} coach={!!coachSenha}
+                onTeste={(req, nivel) => setTesteAlvo({ req, nivel })} onEditar={() => setEditorAberto(true)}
+                onAtivarCoach={ativarCoach} onSairCoach={() => setCoachSenha("")} onExcluir={excluir} />
+            ) : aba === "resultados" ? (
+              <ResultadosHybrid registros={registros} sessao={sessao} />
+            ) : aba === "prova" ? (
+              <>
+                <div style={{ display: "flex", gap: 6, marginBottom: 14 }}>
+                  <button onClick={() => setSubProva("workouts")} style={chipHy(subProva === "workouts")}>Workouts</button>
+                  <button onClick={() => setSubProva("hyrox")} style={chipHy(subProva === "hyrox")}>Simulados HYROX</button>
+                </div>
+                <ListaHybrid key={subProva} tipo={subProva === "hyrox" ? "hyrox" : "prova"} registros={registros} sessao={sessao} onNovo={() => setNovoTipo(subProva === "hyrox" ? "hyrox" : "prova")} onExcluir={excluir} />
+              </>
+            ) : (
+              <ListaHybrid key={aba} tipo={aba} registros={registros} sessao={sessao} onNovo={() => setNovoTipo(aba)} onExcluir={excluir} />
+            )}
+          </>
+        )}
+      </div>
+
+      {novoTipo && (
+        <Sheet title={INFO_ABAS_HYBRID[novoTipo].titulo} onClose={() => setNovoTipo(null)}>
+          <RegistroHybridForm tipo={novoTipo} sessao={sessao} nomesSugeridos={nomesSugeridos} salvando={salvando} onSalvar={salvar} onCancelar={() => setNovoTipo(null)} />
+        </Sheet>
+      )}
+      {testeAlvo && (
+        <Sheet title="Registrar teste" onClose={() => setTesteAlvo(null)}>
+          <TesteHybridForm alvo={testeAlvo} sessao={sessao} coach={!!coachSenha}
+            atletas={[...new Map(registros.map((r) => [normalizarTexto(r.atleta), r.atleta])).values()].sort((x, y) => x.localeCompare(y, "pt-BR"))}
+            salvando={salvando} onSalvar={salvarTeste} onCancelar={() => setTesteAlvo(null)} />
+        </Sheet>
+      )}
+      {editorAberto && (
+        <Sheet title="Editar graduação" onClose={() => setEditorAberto(false)}>
+          <EditorNiveisHybrid cfg={cfg} salvando={salvando} onSalvar={salvarConfig} onCancelar={() => setEditorAberto(false)} />
+        </Sheet>
+      )}
+      <Toast text={toast} />
+
+      <div style={{ position: "fixed", bottom: 0, left: 0, right: 0, background: "#1C1D20", borderTop: "1px solid #2E2F34", display: "flex", padding: "8px 6px 14px" }}>
+        <div style={{ display: "flex", maxWidth: 640, margin: "0 auto", width: "100%" }}>
+          {ABAS_HYBRID.map((a) => {
+            const Icon = a.icon;
+            const ativo = aba === a.id;
+            return (
+              <button key={a.id} onClick={() => setAba(a.id)} style={{ flex: 1, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 3, color: ativo ? "#E4DE00" : "#8E8F96", padding: "6px 0" }}>
+                <Icon size={20} />
+                <span style={{ fontSize: 10.5, fontWeight: 600 }}>{a.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Cartão da pasta dentro de PROGRAMAÇÕES (visão do treinador): abrir, copiar link e trocar o código
+function PastaHybridCard({ senha, pedir, onToast }) {
+  const abrir = () => { window.location.hash = "#/hybrid"; };
+  const copiar = async (e) => {
+    e.stopPropagation();
+    const ok = await copyToClipboard(buildShareUrlHybrid());
+    if (onToast) onToast(ok ? "Link da pasta copiado!" : "Não consegui copiar o link");
+  };
+  const trocarCodigo = (e) => {
+    e.stopPropagation();
+    pedir(async () => {
+      const novo = (window.prompt("Novo código de acesso da pasta HYBRID CANTIL (vale para todos):") || "").trim();
+      if (!novo) return;
+      const ok = await hybridDefinirCodigoDb(senha, novo);
+      if (onToast) onToast(ok ? "Código alterado!" : "Não consegui alterar (rode o hybrid_cantil.sql)");
+    });
+  };
+  return (
+    <div
+      onClick={abrir}
+      style={{ width: "100%", boxSizing: "border-box", cursor: "pointer", background: "#1A1B1E", border: "1px solid #26272B", borderLeft: "3px solid #E4DE00", borderRadius: 12, padding: "14px 14px", marginBottom: 10 }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+        <div style={{ width: 42, height: 42, borderRadius: 10, background: "rgba(228,222,0,0.12)", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+          <Trophy size={22} color="#E4DE00" />
+        </div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF", letterSpacing: "0.03em" }}>{NOME_PASTA_HYBRID}</div>
+          <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 5, lineHeight: 1.4 }}>{DESCRICAO_PASTA_HYBRID}</div>
+        </div>
+        <ChevronRight size={18} color="#8E8F96" />
+      </div>
+      <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
+        <button onClick={copiar} style={{ ...chipHy(false), display: "flex", alignItems: "center", gap: 6 }}><Copy size={13} /> Copiar link</button>
+        <button onClick={trocarCodigo} style={{ ...chipHy(false), display: "flex", alignItems: "center", gap: 6 }}><KeyRound size={13} /> Alterar código</button>
+      </div>
+    </div>
+  );
+}
+
+
+/* =================================================================
+   CT CANTIL · página de apresentação (planos, horários, WhatsApp) + QR Code
+   Link público: #/ct  ·  Conteúdo editável pelo treinador (tabela ct_info)
+================================================================= */
+
+const CT_INFO_PADRAO = {
+  titulo: "CT CANTIL",
+  chamada: "Treino funcional e híbrido para todos os níveis.",
+  sobre: "Aulas em grupo, acompanhamento de perto e uma comunidade que treina junto. Veja os planos e horários abaixo e fale com a gente pelo WhatsApp.",
+  planos: [
+    { id: "p1", nome: "Aula experimental", preco: "Fale com a gente", descricao: "Venha conhecer o CT e fazer um treino com a turma.", destaque: false },
+    { id: "p2", nome: "Plano mensal", preco: "Consulte os valores", descricao: "Acesso às aulas do CT durante o mês.", destaque: true },
+  ],
+  horarios: [{ id: "h1", dia: "Consulte", horas: "Horários de atendimento em breve" }],
+  endereco: "",
+  mapaUrl: "",
+  whatsapp: "",
+  mensagem: "Olá! Vi o QR Code do CT Cantil e gostaria de saber mais sobre os planos.",
+  instagram: "",
+  qrLink: "",
+};
+
+function buildShareUrlCT() {
+  const { origin, pathname } = window.location;
+  return `${origin}${pathname}#/ct`;
+}
+function parseHashCT() {
+  return /^#\/ct\/?$/.test(window.location.hash);
+}
+function urlWhatsapp(info, textoExtra) {
+  let n = String(info.whatsapp || "").replace(/\D/g, "");
+  if (!n) return "";
+  if (n.length <= 11) n = "55" + n; // DDD + número => acrescenta o Brasil
+  return `https://wa.me/${n}?text=${encodeURIComponent(textoExtra ?? info.mensagem ?? "")}`;
+}
+function urlMapa(info) {
+  if (info.mapaUrl && info.mapaUrl.trim()) return info.mapaUrl.trim();
+  if (info.endereco && info.endereco.trim()) return `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(info.endereco.trim())}`;
+  return "";
+}
+async function fetchCtInfo() {
+  const { data, error } = await supabase.from("ct_info").select("dados").eq("id", 1).maybeSingle();
+  if (error) { console.error(error); return { info: CT_INFO_PADRAO, ok: false }; }
+  return { info: { ...CT_INFO_PADRAO, ...((data && data.dados) || {}) }, ok: true };
+}
+async function salvarCtInfoDb(info) {
+  const { error } = await supabase.from("ct_info").upsert({ id: 1, dados: info, atualizado_em: new Date().toISOString() });
+  if (error) { console.error(error); return false; }
+  return true;
+}
+
+/* ---------------------------- QR Code (gerador próprio, sem biblioteca) ---------------------------- */
+// ---- Gerador de QR Code (nível de correção M, versões 1 a 10, modo bytes/UTF-8) ----
+function qrMatriz(texto, forca) {
+  const bytes = Array.from(new TextEncoder().encode(String(texto)));
+  const ECC = [10, 16, 26, 18, 24, 16, 18, 22, 22, 26]; // códigos de correção por bloco (versão 1..10)
+  const BLK = [1, 1, 1, 2, 2, 4, 4, 4, 5, 5]; // blocos (versão 1..10)
+  const bruto = (v) => {
+    let r = (16 * v + 128) * v + 64;
+    if (v >= 2) { const n = Math.floor(v / 7) + 2; r -= (25 * n - 10) * n - 55; if (v >= 7) r -= 36; }
+    return r;
+  };
+  const dadosCap = (v) => Math.floor(bruto(v) / 8) - ECC[v - 1] * BLK[v - 1];
+  let ver = 0;
+  for (let v = 1; v <= 10; v++) {
+    if (4 + (v < 10 ? 8 : 16) + 8 * bytes.length <= dadosCap(v) * 8) { ver = v; break; }
+  }
+  if (!ver) throw new Error("Link longo demais para o QR Code");
+  // bits de dados
+  const bits = [];
+  const poe = (val, n) => { for (let i = n - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+  poe(4, 4); poe(bytes.length, ver < 10 ? 8 : 16);
+  bytes.forEach((b) => poe(b, 8));
+  const capBits = dadosCap(ver) * 8;
+  poe(0, Math.min(4, capBits - bits.length));
+  while (bits.length % 8) bits.push(0);
+  for (let pad = 0xec; bits.length < capBits; pad ^= 0xec ^ 0x11) poe(pad, 8);
+  const dados = [];
+  for (let i = 0; i < bits.length; i += 8) dados.push(parseInt(bits.slice(i, i + 8).join(""), 2));
+  // Reed-Solomon
+  const mul = (x, y) => { let z = 0; for (let i = 7; i >= 0; i--) { z = (z << 1) ^ ((z >>> 7) * 0x11d); z ^= ((y >>> i) & 1) * x; } return z; };
+  const divisor = (grau) => {
+    const r = new Array(grau).fill(0); r[grau - 1] = 1; let raiz = 1;
+    for (let i = 0; i < grau; i++) {
+      for (let j = 0; j < r.length; j++) { r[j] = mul(r[j], raiz); if (j + 1 < r.length) r[j] ^= r[j + 1]; }
+      raiz = mul(raiz, 2);
+    }
+    return r;
+  };
+  const resto = (dat, div) => {
+    const r = new Array(div.length).fill(0);
+    dat.forEach((b) => { const f = b ^ r.shift(); r.push(0); div.forEach((c, i) => { r[i] ^= mul(c, f); }); });
+    return r;
+  };
+  const nBlocos = BLK[ver - 1], eccLen = ECC[ver - 1];
+  const brutoCw = Math.floor(bruto(ver) / 8);
+  const nCurtos = nBlocos - (brutoCw % nBlocos), lenCurto = Math.floor(brutoCw / nBlocos);
+  const div = divisor(eccLen);
+  const blocos = [];
+  for (let i = 0, k = 0; i < nBlocos; i++) {
+    const n = lenCurto - eccLen + (i < nCurtos ? 0 : 1);
+    const dat = dados.slice(k, k + n); k += n;
+    const ecc = resto(dat, div);
+    if (i < nCurtos) dat.push(0);
+    blocos.push(dat.concat(ecc));
+  }
+  const final = [];
+  for (let i = 0; i < blocos[0].length; i++) {
+    blocos.forEach((b, j) => { if (i !== lenCurto - eccLen || j >= nCurtos) final.push(b[i]); });
+  }
+  // matriz
+  const size = ver * 4 + 17;
+  const mod = Array.from({ length: size }, () => new Array(size).fill(false));
+  const fn = Array.from({ length: size }, () => new Array(size).fill(false));
+  const set = (x, y, v) => { mod[y][x] = v; fn[y][x] = true; };
+  for (let i = 0; i < size; i++) { set(6, i, i % 2 === 0); set(i, 6, i % 2 === 0); }
+  const finder = (x, y) => {
+    for (let dy = -4; dy <= 4; dy++) for (let dx = -4; dx <= 4; dx++) {
+      const d = Math.max(Math.abs(dx), Math.abs(dy)), xx = x + dx, yy = y + dy;
+      if (xx >= 0 && xx < size && yy >= 0 && yy < size) set(xx, yy, d !== 2 && d !== 4);
+    }
+  };
+  finder(3, 3); finder(size - 4, 3); finder(3, size - 4);
+  const nAl = ver === 1 ? 0 : Math.floor(ver / 7) + 2;
+  const pos = [];
+  if (nAl) {
+    const passo = ver === 32 ? 26 : Math.ceil((ver * 4 + 4) / (nAl * 2 - 2)) * 2;
+    pos.push(6);
+    for (let p = size - 7, c = 1; c < nAl; p -= passo, c++) pos.splice(1, 0, p);
+  }
+  pos.forEach((px, i) => pos.forEach((py, j) => {
+    if ((i === 0 && j === 0) || (i === 0 && j === nAl - 1) || (i === nAl - 1 && j === 0)) return;
+    for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) set(px + dx, py + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+  }));
+  const formato = (mask) => {
+    const d = (0 << 3) | mask; // nível M = 0
+    let r = d; for (let i = 0; i < 10; i++) r = (r << 1) ^ ((r >>> 9) * 0x537);
+    const b = ((d << 10) | r) ^ 0x5412;
+    const bit = (i) => ((b >>> i) & 1) !== 0;
+    for (let i = 0; i <= 5; i++) set(8, i, bit(i));
+    set(8, 7, bit(6)); set(8, 8, bit(7)); set(7, 8, bit(8));
+    for (let i = 9; i < 15; i++) set(14 - i, 8, bit(i));
+    for (let i = 0; i < 8; i++) set(size - 1 - i, 8, bit(i));
+    for (let i = 8; i < 15; i++) set(8, size - 15 + i, bit(i));
+    set(8, size - 8, true);
+  };
+  formato(0);
+  if (ver >= 7) {
+    let r = ver; for (let i = 0; i < 12; i++) r = (r << 1) ^ ((r >>> 11) * 0x1f25);
+    const b = (ver << 12) | r;
+    for (let i = 0; i < 18; i++) { const c = ((b >>> i) & 1) !== 0, a = size - 11 + (i % 3), q = Math.floor(i / 3); set(a, q, c); set(q, a, c); }
+  }
+  // dados em zigue-zague
+  let k = 0;
+  for (let dir = size - 1; dir >= 1; dir -= 2) {
+    if (dir === 6) dir = 5;
+    for (let v = 0; v < size; v++) for (let j = 0; j < 2; j++) {
+      const x = dir - j, y = ((dir + 1) & 2) === 0 ? size - 1 - v : v;
+      if (!fn[y][x] && k < final.length * 8) { mod[y][x] = ((final[k >>> 3] >>> (7 - (k & 7))) & 1) !== 0; k++; }
+    }
+  }
+  // máscara: escolhe a de menor penalidade
+  const inverte = [
+    (x, y) => (x + y) % 2 === 0, (x, y) => y % 2 === 0, (x, y) => x % 3 === 0, (x, y) => (x + y) % 3 === 0,
+    (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0, (x, y) => ((x * y) % 2) + ((x * y) % 3) === 0,
+    (x, y) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0, (x, y) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0,
+  ];
+  const aplica = (m) => { for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (!fn[y][x] && inverte[m](x, y)) mod[y][x] = !mod[y][x]; };
+  const penal = () => {
+    let p = 0;
+    const linhas = [mod, Array.from({ length: size }, (_, x) => mod.map((r) => r[x]))];
+    linhas.forEach((grade) => grade.forEach((r) => {
+      let run = 1;
+      for (let i = 1; i <= size; i++) {
+        if (i < size && r[i] === r[i - 1]) run++; else { if (run >= 5) p += 3 + (run - 5); run = 1; }
+      }
+      const s = r.map((c) => (c ? "1" : "0")).join("");
+      for (let i = 0; i + 11 <= size; i++) { const t = s.slice(i, i + 11); if (t === "10111010000" || t === "00001011101") p += 40; }
+    }));
+    for (let y = 0; y < size - 1; y++) for (let x = 0; x < size - 1; x++) if (mod[y][x] === mod[y][x + 1] && mod[y][x] === mod[y + 1][x] && mod[y][x] === mod[y + 1][x + 1]) p += 3;
+    const escuros = mod.reduce((s, r) => s + r.filter(Boolean).length, 0);
+    p += (Math.ceil(Math.abs(escuros * 20 - size * size * 10) / (size * size)) - 1) * 10;
+    return p;
+  };
+  let melhor = 0, melhorP = Infinity;
+  for (let m = 0; m < 8; m++) { aplica(m); formato(m); const p = penal(); if (p < melhorP) { melhor = m; melhorP = p; } aplica(m); }
+  const esc = forca == null ? melhor : forca; aplica(esc); formato(esc);
+  return mod;
+}
+
+// Gera o PNG do QR Code (com margem branca) e devolve como data URL
+function qrParaPng(texto, escala = 12) {
+  const m = qrMatriz(texto);
+  const borda = 4;
+  const lado = (m.length + borda * 2) * escala;
+  const c = document.createElement("canvas");
+  c.width = lado; c.height = lado;
+  const ctx = c.getContext("2d");
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(0, 0, lado, lado);
+  ctx.fillStyle = "#000000";
+  m.forEach((linha, y) => linha.forEach((v, x) => { if (v) ctx.fillRect((x + borda) * escala, (y + borda) * escala, escala, escala); }));
+  return c.toDataURL("image/png");
+}
+
+const IconeWhatsapp = ({ size = 20 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+    <path d="M20.5 3.5A11.4 11.4 0 0 0 2.3 17.3L1 23l5.9-1.5A11.4 11.4 0 0 0 23 12c0-3-1.2-5.9-2.5-8.5zM12 21a9.4 9.4 0 0 1-4.8-1.3l-.3-.2-3.5.9.9-3.4-.2-.4A9.4 9.4 0 1 1 12 21zm5.2-7c-.3-.1-1.7-.8-1.9-.9-.3-.1-.5-.1-.7.1l-.9 1.1c-.2.2-.3.2-.6.1a7.7 7.7 0 0 1-3.8-3.3c-.3-.5.3-.5.8-1.5.1-.2 0-.4 0-.5l-.9-2c-.2-.5-.4-.4-.7-.4h-.6a1.2 1.2 0 0 0-.9.4 3.6 3.6 0 0 0-1.1 2.7 6.2 6.2 0 0 0 1.3 3.3 14 14 0 0 0 5.4 4.8c2 .8 2.8.9 3.8.7a3.2 3.2 0 0 0 2.1-1.5 2.6 2.6 0 0 0 .2-1.5c-.1-.1-.3-.2-.6-.3z" />
+  </svg>
+);
+
+/* ---------------------------- página pública ---------------------------- */
+const CSS_CT = `
+.ct-tela{box-sizing:border-box;min-height:100vh;min-height:100svh;padding-top:22px;}
+.ct-planos{padding-bottom:22px;}
+@keyframes ctseta{0%,100%{transform:translateY(0)}50%{transform:translateY(3px)}}
+.ct-seta{animation:ctseta 1.3s ease-in-out infinite;}
+`;
+
+function ViewOnlyCT({ onVoltar }) {
+  const [info, setInfo] = useState(null);
+  useEffect(() => { (async () => setInfo((await fetchCtInfo()).info))(); }, []);
+  const planosRef = useRef(null);
+  const [mostrarBtn, setMostrarBtn] = useState(true);
+  useEffect(() => {
+    // o botão flutuante aparece enquanto a seção de planos ainda está abaixo da tela
+    const f = () => { const el = planosRef.current; if (el) setMostrarBtn(el.getBoundingClientRect().top > window.innerHeight * 0.4); };
+    f();
+    window.addEventListener("scroll", f, { passive: true });
+    window.addEventListener("resize", f);
+    return () => { window.removeEventListener("scroll", f); window.removeEventListener("resize", f); };
+  }, [info]);
+  const irParaPlanos = () => { if (planosRef.current) planosRef.current.scrollIntoView({ behavior: "smooth", block: "start" }); };
+  const fundo = { background: "#0A0A0A", minHeight: "100vh", fontFamily: "'Inter', sans-serif" };
+  if (!info) return <div style={{ ...fundo, padding: 30, color: "#9A9BA2", textAlign: "center" }}><style>{FONT_IMPORT}</style>Carregando...</div>;
+  const zap = urlWhatsapp(info);
+  const mapa = urlMapa(info);
+  const insta = String(info.instagram || "").replace(/^@/, "").trim();
+  const botaoZap = (
+    zap ? (
+      <a href={zap} target="_blank" rel="noreferrer" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, background: "#25D366", color: "#06240F", fontWeight: 800, fontSize: 17, borderRadius: 14, padding: "16px 18px", textDecoration: "none", boxShadow: "0 6px 20px rgba(37,211,102,0.25)" }}>
+        <IconeWhatsapp size={24} /> Falar no WhatsApp
+      </a>
+    ) : null
+  );
+  const secao = (t) => <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 13, color: "#E4DE00", letterSpacing: "0.14em", margin: "24px 0 10px" }}>{t}</div>;
+  return (
+    <div style={fundo}>
+      <style>{FONT_IMPORT + CSS_CT}</style>
+      <div style={{ maxWidth: 520, margin: "0 auto", padding: "0 16px 60px" }}>
+        <div className="ct-tela" style={{ display: "flex", flexDirection: "column", paddingBottom: 90 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: "clamp(10px, 2.5vh, 20px)" }}>
+          <div style={{ width: 40, height: 40, borderRadius: 9, background: "#E4DE00", display: "flex", alignItems: "center", justifyContent: "center" }}><Dumbbell size={22} color="#0A0A0A" /></div>
+          <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 22, color: "#FFFFFF", lineHeight: 1 }}>CANTIL <span style={{ display: "block", color: "#E4DE00", fontSize: 10, letterSpacing: "0.38em", marginTop: 3 }}>FITNESS</span></div>
+          </div>
+
+          <div style={{ flex: 1, display: "flex", flexDirection: "column", justifyContent: "center" }}>
+            <div style={{ background: "linear-gradient(165deg, #20211A, #121315)", border: "1px solid rgba(228,222,0,0.3)", borderTop: "4px solid #E4DE00", borderRadius: 18, padding: "clamp(16px, 3.2vh, 26px) 20px" }}>
+              <div style={{ fontSize: 11.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.12em" }}>BEM-VINDO AO</div>
+              <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: "clamp(30px, 5.4vh, 40px)", color: "#FFFFFF", lineHeight: 1.05, marginTop: 6 }}>{info.titulo}</div>
+              <div style={{ fontSize: "clamp(15px, 2.2vh, 18px)", color: "#D8D9DE", lineHeight: 1.5, marginTop: 10 }}>{info.chamada}</div>
+              <div style={{ marginTop: "clamp(14px, 2.8vh, 24px)" }}>{botaoZap}</div>
+              {!zap && <div style={{ color: "#8E8F96", fontSize: 13, marginTop: 4 }}>Em breve: contato pelo WhatsApp.</div>}
+            </div>
+          </div>
+        </div>
+
+        <div ref={planosRef} className="ct-tela ct-planos" style={{ display: "flex", flexDirection: "column", justifyContent: "center" }}>
+          <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 13, color: "#E4DE00", letterSpacing: "0.14em", margin: "0 0 10px" }}>PLANOS E VALORES</div>
+        {(() => {
+          const ehExp = (p) => p.experimental || /experimental/i.test(p.nome || "");
+          const exp = info.planos.find(ehExp);
+          const demais = info.planos.filter((p) => p !== exp);
+          const itens = (d) => String(d || "").split("\n").map((l) => l.replace(/^[-•*]\s*/, "").trim()).filter(Boolean);
+          return (
+            <>
+              {exp && (
+                <div style={{ background: "linear-gradient(160deg, #F4EE22, #E4DE00 55%, #CFC900)", color: "#0A0A0A", borderRadius: 20, padding: "clamp(14px, 2.4vh, 22px) 20px", marginBottom: 10, boxShadow: "0 8px 28px rgba(228,222,0,0.22)" }}>
+                  <div style={{ fontSize: 11.5, fontWeight: 800, letterSpacing: "0.14em" }}>COMECE POR AQUI</div>
+                  <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: "clamp(26px, 4vh, 32px)", lineHeight: 1.05, marginTop: 6 }}>{exp.nome}</div>
+                  {exp.preco && <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: "clamp(20px, 3.2vh, 26px)", marginTop: 4 }}>{exp.preco}</div>}
+                  {itens(exp.descricao).length > 0 && (
+                    <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 6 }}>
+                      {itens(exp.descricao).map((l, k) => (
+                        <div key={k} style={{ display: "flex", gap: 8, fontSize: 15.5, fontWeight: 600, lineHeight: 1.45 }}><Check size={17} style={{ flexShrink: 0, marginTop: 3 }} /> <span>{l}</span></div>
+                      ))}
+                    </div>
+                  )}
+                  {zap && (
+                    <a href={urlWhatsapp(info, "Olá! Quero agendar minha aula experimental no CT Cantil.")} target="_blank" rel="noreferrer" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, marginTop: 16, background: "#0A0A0A", color: "#E4DE00", fontWeight: 800, fontSize: 16, borderRadius: 12, padding: "14px 16px", textDecoration: "none" }}>
+                      <IconeWhatsapp size={20} /> Agendar minha aula
+                    </a>
+                  )}
+                </div>
+              )}
+              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                {demais.map((p) => {
+                  const resumo = itens(p.descricao).join(" · ");
+                  return (
+                    <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 12, background: "#1A1B1E", border: p.destaque ? "2px solid #E4DE00" : "1px solid #2E2F35", borderRadius: 12, padding: p.destaque ? "clamp(6px, 1vh, 9px) 13px" : "clamp(7px, 1.2vh, 10px) 14px" }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        {p.destaque && <div style={{ fontSize: 9.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.1em", marginBottom: 2 }}>★ MAIS ESCOLHIDO</div>}
+                        <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF", lineHeight: 1.2 }}>{p.nome}</div>
+                        {resumo && <div style={{ fontSize: 12.5, color: "#9A9BA2", marginTop: 2, lineHeight: 1.35, display: "-webkit-box", WebkitLineClamp: 2, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{resumo}</div>}
+                      </div>
+                      {p.preco && <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 19, color: "#E4DE00", whiteSpace: "nowrap" }}>{p.preco}</div>}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          );
+        })()}
+        </div>
+
+        {info.horarios.length > 0 && (<>
+          {secao("HORÁRIOS DE ATENDIMENTO")}
+          <div style={{ background: "#1A1B1E", border: "1px solid #2E2F35", borderRadius: 16, padding: "6px 16px" }}>
+            {info.horarios.map((h, i) => (
+              <div key={h.id} style={{ display: "flex", justifyContent: "space-between", gap: 12, padding: "13px 0", borderTop: i ? "1px solid #26272B" : "none", fontSize: 15 }}>
+                <span style={{ color: "#F1EFE9", fontWeight: 700 }}>{h.dia}</span>
+                <span style={{ color: "#E4DE00", fontWeight: 700, textAlign: "right" }}>{h.horas}</span>
+              </div>
+            ))}
+          </div>
+        </>)}
+
+        {info.sobre && (<>{secao("SOBRE O CT")}<div style={{ fontSize: 16, color: "#E6E4DE", lineHeight: 1.7, whiteSpace: "pre-wrap" }}>{info.sobre}</div></>)}
+
+        {(info.endereco || mapa) && (<>
+          {secao("ONDE FICA")}
+          {info.endereco && <div style={{ fontSize: 16, color: "#E6E4DE", lineHeight: 1.6, whiteSpace: "pre-wrap" }}>{info.endereco}</div>}
+          {mapa && <a href={mapa} target="_blank" rel="noreferrer" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, border: "1px solid #3A3B40", color: "#F1EFE9", fontWeight: 700, fontSize: 15, borderRadius: 14, padding: "13px 16px", textDecoration: "none", marginTop: 12 }}><MapPin size={18} color="#E4DE00" /> Como chegar</a>}
+        </>)}
+
+        <div style={{ marginTop: 30, display: "flex", flexDirection: "column", gap: 10 }}>
+          {botaoZap}
+          {insta && <a href={`https://instagram.com/${insta}`} target="_blank" rel="noreferrer" style={{ textAlign: "center", color: "#B9BABF", fontSize: 14, fontWeight: 600, textDecoration: "none", padding: 8 }}>Instagram @{insta}</a>}
+          {!zap && <div style={{ textAlign: "center", color: "#8E8F96", fontSize: 13 }}>Em breve: contato pelo WhatsApp.</div>}
+        </div>
+        <button onClick={onVoltar} style={{ display: "block", margin: "26px auto 0", background: "none", border: "none", color: "#8E8F96", fontSize: 12.5, cursor: "pointer", textDecoration: "underline" }}>Ver os treinos do CANTIL</button>
+      </div>
+      <button onClick={irParaPlanos} aria-label="Ir para planos e valores" style={{
+        position: "fixed", left: "50%", bottom: "calc(18px + env(safe-area-inset-bottom, 0px))", zIndex: 50,
+        transform: mostrarBtn ? "translateX(-50%)" : "translateX(-50%) translateY(24px)", opacity: mostrarBtn ? 1 : 0, pointerEvents: mostrarBtn ? "auto" : "none",
+        transition: "opacity .25s ease, transform .25s ease", background: "#E4DE00", color: "#0A0A0A", border: "none", borderRadius: 999,
+        padding: "13px 22px", fontWeight: 800, fontSize: 15.5, display: "flex", alignItems: "center", gap: 8, cursor: "pointer", boxShadow: "0 8px 24px rgba(0,0,0,0.55)", whiteSpace: "nowrap",
+      }}>
+        Planos e valores <ChevronDown size={19} className="ct-seta" />
+      </button>
+    </div>
+  );
+}
+
+/* ---------------------------- cartão do treinador: abrir, link, QR e edição ---------------------------- */
+function CTInfoCard({ senha, onToast }) {
+  const { pedir, Modal } = useSenhaGate(senha);
+  const [info, setInfo] = useState(null);
+  const [editando, setEditando] = useState(null); // cópia do info em edição
+  const [qrAberto, setQrAberto] = useState(false);
+  const [qrLink, setQrLink] = useState("");
+  const [png, setPng] = useState("");
+  const [erroQr, setErroQr] = useState("");
+  const [salvando, setSalvando] = useState(false);
+
+  const carregar = async () => { const r = await fetchCtInfo(); setInfo(r.info); return r.info; };
+  useEffect(() => { carregar(); }, []);
+
+  useEffect(() => {
+    if (!qrAberto) return;
+    try { setPng(qrParaPng((qrLink || "").trim() || buildShareUrlCT())); setErroQr(""); } catch (e) { setPng(""); setErroQr(e.message || "Não foi possível gerar o QR Code"); }
+  }, [qrAberto, qrLink]);
+
+  const copiar = async () => onToast((await copyToClipboard(buildShareUrlCT())) ? "Link do CT copiado" : "Não foi possível copiar");
+  const abrirQr = () => pedir(async () => {
+    const i = info || (await carregar());
+    setQrLink(i.qrLink || buildShareUrlCT());
+    setQrAberto(true);
+  });
+  const abrirEdicao = () => pedir(async () => {
+    const i = info || (await carregar());
+    setEditando(JSON.parse(JSON.stringify(i)));
+  });
+  const salvarQrLink = async () => {
+    const novo = { ...(info || CT_INFO_PADRAO), qrLink: qrLink.trim() === buildShareUrlCT() ? "" : qrLink.trim() };
+    const ok = await salvarCtInfoDb(novo);
+    if (ok) setInfo(novo);
+    onToast(ok ? "Link do QR salvo" : "Não consegui salvar: rode o ct_info.sql no Supabase");
+  };
+  const salvar = async () => {
+    setSalvando(true);
+    const ok = await salvarCtInfoDb(editando);
+    setSalvando(false);
+    if (ok) { setInfo(editando); setEditando(null); onToast("Página do CT atualizada"); }
+    else onToast("Não consegui salvar: rode o ct_info.sql no Supabase");
+  };
+  const up = (campo, v) => setEditando({ ...editando, [campo]: v });
+  const upLista = (campo, id, k, v) => setEditando({ ...editando, [campo]: editando[campo].map((x) => (x.id === id ? { ...x, [k]: v } : x)) });
+  const rmLista = (campo, id) => setEditando({ ...editando, [campo]: editando[campo].filter((x) => x.id !== id) });
+  const miniBtn = { flex: 1, fontSize: 12.5, padding: "9px 8px" };
+
+  return (
+    <div style={{ marginBottom: 16 }}>
+      <button onClick={() => { window.location.hash = "#/ct"; }} style={{
+        display: "flex", alignItems: "center", justifyContent: "center", gap: 8, width: "100%", background: "transparent", color: "#D0D1D6",
+        border: "1px solid #3A3B40", borderRadius: 10, padding: "9px 12px", cursor: "pointer", fontSize: 13, fontWeight: 600, textAlign: "center",
+      }}>
+        <QrCode size={15} color="#E4DE00" /> CT · planos e horários
+      </button>
+      <div style={{ display: "flex", justifyContent: "center", gap: 20, marginTop: 6 }}>
+        {[["Link", copiar, null], ["QR Code", abrirQr, Lock], ["Editar", abrirEdicao, Lock]].map(([t, fn, Ic]) => (
+          <button key={t} onClick={fn} style={{ background: "none", border: "none", color: "#8E8F96", fontSize: 11.5, fontWeight: 600, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 4, padding: "4px 2px" }}>
+            {Ic ? <Ic size={10} /> : <Copy size={10} />} {t}
+          </button>
+        ))}
+      </div>
+      {Modal}
+
+      {qrAberto && (
+        <Sheet title="QR Code do CT" onClose={() => setQrAberto(false)}>
+          <div style={{ fontSize: 12.5, color: "#B9BABF", lineHeight: 1.5, marginBottom: 12 }}>
+            Quem ler com a câmera do celular abre a página com planos, horários e WhatsApp. Imprima e cole no CT, ou use em posts e stories.
+          </div>
+          <Field label="Link do QR Code (pode trocar pelo que preferir)">
+            <TextInput value={qrLink} onChange={(e) => setQrLink(e.target.value)} placeholder={buildShareUrlCT()} />
+          </Field>
+          <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+            <GhostButton onClick={() => setQrLink(buildShareUrlCT())} style={miniBtn}>Usar a página do CT</GhostButton>
+            <GhostButton onClick={salvarQrLink} style={miniBtn}><Save size={12} /> Guardar esse link</GhostButton>
+          </div>
+          {erroQr ? <div style={{ color: "#E6483F", fontSize: 13 }}>{erroQr}</div> : png && (
+            <div style={{ textAlign: "center" }}>
+              <img src={png} alt="QR Code" style={{ width: "100%", maxWidth: 300, borderRadius: 12, background: "#FFFFFF" }} />
+              <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 8 }}>No iPhone, também dá para segurar o dedo sobre a imagem e escolher "Salvar na Fotos".</div>
+              <a href={png} download="qr-ct-cantil.png" style={{ textDecoration: "none" }}>
+                <PrimaryButton style={{ width: "100%", marginTop: 12 }}><Share2 size={15} /> Baixar imagem do QR Code</PrimaryButton>
+              </a>
+            </div>
+          )}
+        </Sheet>
+      )}
+
+      {editando && (
+        <Sheet title="Editar página do CT" onClose={() => setEditando(null)}>
+          <Field label="Nome do CT"><TextInput value={editando.titulo} onChange={(e) => up("titulo", e.target.value)} /></Field>
+          <Field label="Frase de destaque"><TextInput value={editando.chamada} onChange={(e) => up("chamada", e.target.value)} /></Field>
+          <Field label="Sobre o CT"><AutoTextArea value={editando.sobre} onChange={(e) => up("sobre", e.target.value)} style={{ minHeight: 90 }} /></Field>
+
+          <div style={{ fontSize: 12, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.1em", margin: "18px 0 8px" }}>PLANOS</div>
+          {editando.planos.map((p, i) => (
+            <div key={p.id} style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 10, padding: 12, marginBottom: 10 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                <Badge>Plano {i + 1}</Badge>
+                <Trash2 size={16} color="#E6483F" style={{ cursor: "pointer" }} onClick={() => rmLista("planos", p.id)} />
+              </div>
+              <Field label="Nome"><TextInput value={p.nome} onChange={(e) => upLista("planos", p.id, "nome", e.target.value)} placeholder="Ex: Plano mensal" /></Field>
+              <Field label="Valor"><TextInput value={p.preco} onChange={(e) => upLista("planos", p.id, "preco", e.target.value)} placeholder="Ex: R$ 150/mês" /></Field>
+              <Field label="O que inclui (uma linha por item)"><AutoTextArea value={p.descricao} onChange={(e) => upLista("planos", p.id, "descricao", e.target.value)} style={{ minHeight: 70 }} /></Field>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "#B9BABF", cursor: "pointer" }}>
+                <input type="checkbox" checked={!!p.destaque} onChange={(e) => upLista("planos", p.id, "destaque", e.target.checked)} /> Destacar como "Mais escolhido"
+              </label>
+              <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 13, color: "#B9BABF", cursor: "pointer", marginTop: 8 }}>
+                <input type="checkbox" checked={!!p.experimental} onChange={(e) => upLista("planos", p.id, "experimental", e.target.checked)} /> Aula experimental (card grande no topo)
+              </label>
+            </div>
+          ))}
+          <GhostButton onClick={() => setEditando({ ...editando, planos: [...editando.planos, { id: uid(), nome: "", preco: "", descricao: "", destaque: false }] })} style={{ width: "100%" }}><Plus size={15} /> Adicionar plano</GhostButton>
+
+          <div style={{ fontSize: 12, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.1em", margin: "22px 0 8px" }}>HORÁRIOS DE ATENDIMENTO</div>
+          {editando.horarios.map((h) => (
+            <div key={h.id} style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
+              <TextInput value={h.dia} onChange={(e) => upLista("horarios", h.id, "dia", e.target.value)} placeholder="Segunda a sexta" style={{ flex: 1 }} />
+              <TextInput value={h.horas} onChange={(e) => upLista("horarios", h.id, "horas", e.target.value)} placeholder="06h às 09h" style={{ flex: 1 }} />
+              <Trash2 size={16} color="#E6483F" style={{ cursor: "pointer", flexShrink: 0 }} onClick={() => rmLista("horarios", h.id)} />
+            </div>
+          ))}
+          <GhostButton onClick={() => setEditando({ ...editando, horarios: [...editando.horarios, { id: uid(), dia: "", horas: "" }] })} style={{ width: "100%" }}><Plus size={15} /> Adicionar horário</GhostButton>
+
+          <div style={{ fontSize: 12, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.1em", margin: "22px 0 8px" }}>CONTATO E LOCAL</div>
+          <Field label="WhatsApp (com DDD)"><TextInput inputMode="tel" value={editando.whatsapp} onChange={(e) => up("whatsapp", e.target.value)} placeholder="Ex: 21 99999-9999" /></Field>
+          <Field label="Mensagem pronta que aparece no WhatsApp"><AutoTextArea value={editando.mensagem} onChange={(e) => up("mensagem", e.target.value)} style={{ minHeight: 70 }} /></Field>
+          <Field label="Endereço"><AutoTextArea value={editando.endereco} onChange={(e) => up("endereco", e.target.value)} placeholder="Rua, número, bairro" style={{ minHeight: 60 }} /></Field>
+          <Field label="Link do Google Maps (opcional)"><TextInput value={editando.mapaUrl} onChange={(e) => up("mapaUrl", e.target.value)} placeholder="Se vazio, usa o endereço acima" /></Field>
+          <Field label="Instagram (opcional)"><TextInput value={editando.instagram} onChange={(e) => up("instagram", e.target.value)} placeholder="@seuperfil" /></Field>
+
+          <PrimaryButton onClick={salvar} disabled={salvando} style={{ width: "100%", marginTop: 8 }}><Save size={16} /> {salvando ? "Salvando..." : "Salvar página do CT"}</PrimaryButton>
+        </Sheet>
+      )}
+    </div>
+  );
+}
+
+
+/* =================================================================
+   APP ROOT
+================================================================= */
+
+function parseHashWorkoutId() {
+  const m = window.location.hash.match(/^#\/w\/(.+)$/);
+  return m ? m[1] : null;
+}
+function parseHashResultados() {
+  const m = window.location.hash.match(/^#\/v\/([^/]+)(?:\/([^/]+))?$/);
+  return m ? { id: m[1], resId: m[2] || null } : null;
+}
+function parseHashAvaliacao() {
+  return window.location.hash === "#/avaliacao";
+}
+function parseHashProtocoloId() {
+  const m = window.location.hash.match(/^#\/p\/(.+)$/);
+  return m ? m[1] : null;
+}
+
+function BarraAbas({ abas, aba, setAba, senha }) {
+  const { pedir, Modal } = useSenhaGate(senha);
+  // A Biblioteca só abre depois de digitar a senha (fica liberado por 5 min)
+  const escolher = (id) => {
+    if (id === "biblioteca" && aba !== "biblioteca") pedir(() => setAba(id));
+    else setAba(id);
+  };
+  return (
+    <>
+      <div style={{ position: "fixed", bottom: 0, left: 0, right: 0, background: "#1C1D20", borderTop: "1px solid #2E2F34", display: "flex", padding: "8px 6px 14px" }}>
+        <div style={{ display: "flex", maxWidth: 640, margin: "0 auto", width: "100%" }}>
+          {abas.map((a) => {
+            const Icon = a.icon;
+            const ativo = aba === a.id;
+            return (
+              <button key={a.id} onClick={() => escolher(a.id)} style={{
+                flex: 1, background: "none", border: "none", cursor: "pointer", display: "flex",
+                flexDirection: "column", alignItems: "center", gap: 3, color: ativo ? "#E4DE00" : "#8E8F96", padding: "6px 0",
+              }}>
+                <Icon size={20} />
+                <span style={{ fontSize: 10.5, fontWeight: 600 }}>{a.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      {Modal}
+    </>
+  );
+}
+
+export default function App() {
+  const [aba, setAba] = useState("protocolos");
+  const [carregando, setCarregando] = useState(true);
+  const [exercicios, setExercicios] = useState([]);
+  const [legendas, setLegendas] = useState({});
+  const [banner, setBanner] = useState(null);
+  const [senha, setSenha] = useState(SENHA_PADRAO);
+  // Sessão da senha: renova a cada toque/rolagem/tecla; expira após 5 min SEM usar o app
+  const desbloqueioRef = useRef(lerDesbloqueioSalvo());
+  const sessao = useMemo(() => ({
+    liberado: () => Date.now() < desbloqueioRef.current,
+    estender: () => { desbloqueioRef.current = Date.now() + DURACAO_SESSAO_MS; salvarDesbloqueio(desbloqueioRef.current); },
+  }), []);
+  useEffect(() => {
+    let ultimo = 0;
+    const marcar = () => {
+      const agora = Date.now();
+      if (agora >= desbloqueioRef.current || agora - ultimo < 1000) return; // já expirou, ou renovou há pouco
+      ultimo = agora;
+      desbloqueioRef.current = agora + DURACAO_SESSAO_MS;
+      salvarDesbloqueio(desbloqueioRef.current);
+    };
+    const eventos = ["pointerdown", "touchstart", "keydown", "scroll", "click"];
+    eventos.forEach((ev) => window.addEventListener(ev, marcar, { passive: true, capture: true }));
+    return () => eventos.forEach((ev) => window.removeEventListener(ev, marcar, { capture: true }));
+  }, []);
+  const [toast, setToast] = useState("");
+  const [viewOnlyId, setViewOnlyId] = useState(parseHashWorkoutId());
+  const [viewOnlyProtocoloId, setViewOnlyProtocoloId] = useState(parseHashProtocoloId());
+  const [viewAvaliacao, setViewAvaliacao] = useState(parseHashAvaliacao());
+  const [viewResultados, setViewResultados] = useState(parseHashResultados());
+  const [viewHybrid, setViewHybrid] = useState(parseHashHybrid());
+  const [viewNoticiaId, setViewNoticiaId] = useState(parseHashNoticiaId());
+  const [viewCT, setViewCT] = useState(parseHashCT());
+
+  const mostrarToast = (msg) => { setToast(msg); setTimeout(() => setToast(""), 2200); };
+
+  useEffect(() => {
+    const onHashChange = () => {
+      setViewOnlyId(parseHashWorkoutId());
+      setViewOnlyProtocoloId(parseHashProtocoloId());
+      setViewAvaliacao(parseHashAvaliacao());
+      setViewResultados(parseHashResultados());
+      setViewHybrid(parseHashHybrid());
+      setViewNoticiaId(parseHashNoticiaId());
+      setViewCT(parseHashCT());
+    };
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  const recarregarExercicios = useCallback(async () => setExercicios(await fetchExercicios()), []);
+
+  useEffect(() => {
+    if (SOMENTE_HYBRID || viewHybrid) { setCarregando(false); return; } // pasta HYBRID não precisa carregar o resto
+    (async () => {
+      const [ex, leg, ban, cfgSenha] = await Promise.all([
+        fetchExercicios(), fetchLegendas(), fetchBanner(), fetchConfig(),
+      ]);
+      setExercicios(ex);
+      setLegendas(leg);
+      setBanner(ban);
+      setSenha(cfgSenha);
+      setCarregando(false);
+    })();
+  }, [viewHybrid]);
+
+  if (SOMENTE_HYBRID || viewHybrid) return <HybridCantil />;
+  if (viewResultados) return <ViewOnlyResultados id={viewResultados.id} resId={viewResultados.resId} legendas={legendas} />;
+  if (viewAvaliacao) return <AvaliacaoPage onVoltar={() => { window.location.hash = ""; setViewAvaliacao(false); }} />;
+  if (viewOnlyId) return <ProtocoloViewerProvider><ViewOnlyWorkout id={viewOnlyId} legendas={legendas} /></ProtocoloViewerProvider>;
+  if (viewCT) return <ViewOnlyCT onVoltar={() => { window.location.hash = ""; setViewCT(false); }} />;
+  if (viewNoticiaId) return <ViewOnlyNoticia id={viewNoticiaId} onVoltar={() => { window.location.hash = ""; setViewNoticiaId(null); }} />;
+  if (viewOnlyProtocoloId) {
+    return (
+      <ViewOnlyProtocolo
+        id={viewOnlyProtocoloId}
+        onVoltar={() => { window.location.hash = ""; setViewOnlyProtocoloId(null); }}
+      />
+    );
+  }
+
+  const abas = [
+    { id: "protocolos", label: "Protocolos", icon: BookOpen },
+    { id: "workouts", label: "Workouts", icon: ListChecks },
+    { id: "programacao", label: "Programação", icon: CalendarDays },
+    { id: "biblioteca", label: "Biblioteca", icon: Dumbbell },
+  ];
+
+  return (
+    <SessaoContext.Provider value={sessao}>
+    <ProtocoloViewerProvider>
+    <div onFocus={rolarCampoParaVisivel} style={{ background: "#0A0A0A", minHeight: "100vh", fontFamily: "'Inter', sans-serif" }}>
+      <style>{FONT_IMPORT}</style>
+
+      <div style={{ padding: "20px 16px 8px", borderBottom: "1px solid #222" }}>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ width: 38, height: 38, borderRadius: 8, background: "#E4DE00", display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>
+              <Dumbbell size={20} color="#0A0A0A" />
+            </div>
+            <div>
+              <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 22, color: "#FFFFFF", letterSpacing: "0.03em", lineHeight: 1 }}>CANTIL</div>
+              <div style={{ fontSize: 10, color: "#E4DE00", letterSpacing: "0.4em", marginTop: 3 }}>FITNESS</div>
+            </div>
+          </div>
+          <TrocarSenha senha={senha} setSenha={setSenha} />
+        </div>
+      </div>
+
+      <div style={{ padding: "16px 16px 90px", maxWidth: 640, margin: "0 auto" }}>
+        {carregando ? <Spinner /> : (
+          <>
+            {aba === "biblioteca" && <BibliotecaTab exercicios={exercicios} recarregar={recarregarExercicios} senha={senha} />}
+            {aba === "workouts" && (
+              <>
+                <BannerDestaque banner={banner} setBanner={setBanner} senha={senha} />
+                <WorkoutsTab
+                  legendas={legendas}
+                  setLegendas={setLegendas}
+                  onToast={mostrarToast}
+                  senha={senha}
+                  bannerWorkoutId={banner && banner.tipo !== "Aviso" ? banner.workoutId : null}
+                />
+              </>
+            )}
+            {aba === "protocolos" && (
+              <>
+                <AvaliacaoHome senha={senha} onToast={mostrarToast} />
+                <CTInfoCard senha={senha} onToast={mostrarToast} />
+                <ProtocolosTab senha={senha} onToast={mostrarToast} />
+              </>
+            )}
+            {aba === "programacao" && <ProgramacaoSemanalTab senha={senha} onToast={mostrarToast} />}
+          </>
+        )}
+      </div>
+
+      <Toast text={toast} />
+
+      <BarraAbas abas={abas} aba={aba} setAba={setAba} senha={senha} />
+    </div>
+    </ProtocoloViewerProvider>
+    </SessaoContext.Provider>
+  );
+}
