@@ -6978,7 +6978,7 @@ function ResultadosHybrid({ registros: todosRegistros, sessao }) {
     else { const ini = new Date(hojeD.getFullYear(), hojeD.getMonth(), hojeD.getDate() - 29); setPeriodo({ modo: "dias", de: dataISOLocal(ini), ate: dataISOLocal(hojeD), mesDe: "", mesAte: "" }); }
   };
 
-  const atletas = [...new Map(registros.map((r) => [normalizarTexto(r.atleta), r.atleta])).values()]
+  const atletas = [...new Map(registros.filter((r) => r.tipo !== "aula").map((r) => [normalizarTexto(r.atleta), r.atleta])).values()]
     .sort((a, b) => a.localeCompare(b, "pt-BR"));
   const atletaAtivo = atletas.find((a) => normalizarTexto(a) === normalizarTexto(atletaSel)) || atletas[0] || "";
   const ehAtleta = (r) => normalizarTexto(r.atleta) === normalizarTexto(atletaAtivo);
@@ -6989,7 +6989,7 @@ function ResultadosHybrid({ registros: todosRegistros, sessao }) {
   const kmTotal = doTipo("corrida").reduce((s, r) => s + (r.dados?.km || 0), 0);
   const resumo = [
     { rotulo: "Atletas", valor: atletas.length },
-    { rotulo: "Registros", valor: registros.length },
+    { rotulo: "Registros", valor: registros.filter((r) => !["teste", "aula", "checkin"].includes(r.tipo)).length },
     { rotulo: "Km corridos", valor: Math.round(kmTotal) },
     { rotulo: "Simulados", valor: doTipo("hyrox").length },
   ];
@@ -7702,7 +7702,7 @@ function GraduacaoHybrid({ cfg, registros, sessao, coach, onTeste, onEditar, onA
   const abertoPadrao = (n, i) => abertos[n.id] ?? (alvo ? n.id === alvo.id : i === g.niveis.length - 1);
 
   // mural: quem está em cada nível
-  const nomes = [...new Map(registros.map((r) => [normalizarTexto(r.atleta), r.atleta])).values()];
+  const nomes = [...new Map(registros.filter((r) => r.tipo !== "aula").map((r) => [normalizarTexto(r.atleta), r.atleta])).values()];
   const mural = nomes.map((nm) => ({ nome: nm, grad: calcularGraduacao(cfg, registros, nm) }));
   const grupos = [...cfg.niveis.map((n, i) => ({ nivel: n, idx: i, pessoas: mural.filter((m) => m.grad.nivelVig === i) })).reverse(), { nivel: null, idx: -1, pessoas: mural.filter((m) => m.grad.nivelVig === -1) }];
 
@@ -7820,6 +7820,150 @@ function GraduacaoHybrid({ cfg, registros, sessao, coach, onTeste, onEditar, onA
 }
 
 
+/* =================================================================
+   AULAS + CHECK-IN · o treinador programa as aulas; cada aluno confirma "vou estar nessa aula"
+   e todos da equipe veem quem confirmou. Usa o mesmo código de acesso da equipe.
+   (tipos 'aula' e 'checkin' em hybrid_registros · rode hybrid_checkin.sql)
+================================================================= */
+const DIAS_CURTOS = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
+const fmtDiaAula = (iso) => `${DIAS_CURTOS[new Date(`${iso}T12:00:00`).getDay()]} · ${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
+const somaDiasISO = (iso, n) => { const d = new Date(`${iso}T12:00:00`); d.setDate(d.getDate() + n); return dataISOLocal(d); };
+
+function AulaHybridForm({ salvando, onSalvar, onCancelar }) {
+  const [nome, setNome] = useState("Treino Hybrid");
+  const [data, setData] = useState(dataISOLocal(new Date()));
+  const [hora, setHora] = useState("");
+  const [descricao, setDescricao] = useState("");
+  const [vagas, setVagas] = useState("");
+  const [repetir, setRepetir] = useState("1");
+  const [erro, setErro] = useState("");
+  const confirmar = () => {
+    if (!nome.trim()) return setErro("Dê um nome para a aula.");
+    if (!data) return setErro("Escolha a data.");
+    const n = Number(repetir) || 1;
+    const v = vagas.trim() === "" ? null : Number(vagas.replace(/\D/g, ""));
+    const lista = Array.from({ length: n }, (_, i) => ({ nome: nome.trim(), data: somaDiasISO(data, i * 7), dados: { hora: hora || "", descricao: descricao.trim(), vagas: v && v > 0 ? v : null } }));
+    onSalvar(lista);
+  };
+  return (
+    <div>
+      <Field label="Nome da aula"><TextInput value={nome} onChange={(e) => setNome(e.target.value)} placeholder="Ex.: Treino Hybrid" /></Field>
+      <div style={{ display: "flex", gap: 10 }}>
+        <div style={{ flex: 1 }}><Field label="Data"><TextInput type="date" value={data} onChange={(e) => setData(e.target.value)} style={estiloDataHora} /></Field></div>
+        <div style={{ flex: 1 }}><Field label="Horário"><TextInput type="time" value={hora} onChange={(e) => setHora(e.target.value)} style={estiloDataHora} /></Field></div>
+      </div>
+      <Field label="O que vai ser trabalhado (opcional)"><AutoTextArea value={descricao} onChange={(e) => setDescricao(e.target.value)} placeholder="Foco da aula, aptidões, o que levar..." style={{ minHeight: 80 }} /></Field>
+      <div style={{ display: "flex", gap: 10 }}>
+        <div style={{ flex: 1 }}><Field label="Vagas (opcional)"><TextInput inputMode="numeric" value={vagas} onChange={(e) => setVagas(e.target.value)} placeholder="Sem limite" /></Field></div>
+        <div style={{ flex: 1 }}>
+          <Field label="Repetir">
+            <Select value={repetir} onChange={(e) => setRepetir(e.target.value)}>
+              <option value="1">Só esta aula</option>
+              <option value="4">Toda semana · 4 semanas</option>
+              <option value="8">Toda semana · 8 semanas</option>
+              <option value="12">Toda semana · 12 semanas</option>
+            </Select>
+          </Field>
+        </div>
+      </div>
+      {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginBottom: 10 }}>{erro}</div>}
+      <div style={{ display: "flex", gap: 10 }}>
+        <GhostButton onClick={onCancelar} style={{ flex: 1 }}>Cancelar</GhostButton>
+        <PrimaryButton onClick={confirmar} disabled={salvando} style={{ flex: 2 }}><Save size={16} /> {salvando ? "Salvando..." : "Criar aula"}</PrimaryButton>
+      </div>
+    </div>
+  );
+}
+
+function AulasHybrid({ registros, sessao, coach, ocupado, onNova, onCheckin, onExcluirAula, onAtualizar, onAtivarCoach }) {
+  const [verPassadas, setVerPassadas] = useState(false);
+  const hoje = dataISOLocal(new Date());
+  const eu = normalizarTexto(sessao.atleta);
+  const aulas = registros.filter((r) => r.tipo === "aula");
+  const checks = registros.filter((r) => r.tipo === "checkin");
+  const chave = (x) => `${x.data}${(x.dados && x.dados.hora) || ""}`;
+  const proximas = aulas.filter((x) => x.data >= hoje).sort((x, y) => chave(x).localeCompare(chave(y)));
+  const passadas = aulas.filter((x) => x.data < hoje).sort((x, y) => chave(y).localeCompare(chave(x))).slice(0, 15);
+  // quem confirmou cada aula (uma vez por pessoa)
+  const quemVai = (id) => {
+    const mapa = new Map();
+    checks.filter((c) => c.dados && c.dados.aulaId === id).sort((x, y) => String(x.criadoEm).localeCompare(String(y.criadoEm))).forEach((c) => { const k = normalizarTexto(c.atleta); if (!mapa.has(k)) mapa.set(k, c.atleta); });
+    return [...mapa.entries()];
+  };
+  const renderAula = (a, passada) => {
+    const lista = quemVai(a.id);
+    const confirmado = lista.some(([k]) => k === eu);
+    const vagas = a.dados && a.dados.vagas;
+    const lotada = !!vagas && lista.length >= vagas && !confirmado;
+    const diaHoje = a.data === hoje;
+    return (
+      <div key={a.id} style={{ ...cardHy, padding: 0, overflow: "hidden", border: confirmado ? "1px solid #4CAF6D99" : "1px solid #26272B", opacity: passada ? 0.8 : 1 }}>
+        <div style={{ display: "flex", alignItems: "stretch" }}>
+          <div style={{ width: 74, background: diaHoje ? "#E4DE00" : "#26272C", color: diaHoje ? "#0A0A0A" : "#FFFFFF", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "10px 4px", flexShrink: 0 }}>
+            <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.08em", textTransform: "uppercase" }}>{diaHoje ? "hoje" : DIAS_CURTOS[new Date(`${a.data}T12:00:00`).getDay()]}</div>
+            <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 22, lineHeight: 1.1 }}>{a.data.slice(8, 10)}/{a.data.slice(5, 7)}</div>
+            {a.dados && a.dados.hora && <div style={{ fontSize: 13, fontWeight: 800, marginTop: 2 }}>{a.dados.hora}</div>}
+          </div>
+          <div style={{ flex: 1, minWidth: 0, padding: "12px 14px" }}>
+            <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
+              <div style={{ flex: 1, minWidth: 0, fontFamily: "'Outfit', sans-serif", fontSize: 18, color: "#FFFFFF", lineHeight: 1.2 }}>{a.nome}</div>
+              {coach && <Trash2 size={16} color="#E6483F" style={{ cursor: "pointer", flexShrink: 0, marginTop: 3 }} onClick={() => onExcluirAula(a)} />}
+            </div>
+            {a.dados && a.dados.descricao && <div style={{ fontSize: 14, color: "#D0D1D6", lineHeight: 1.5, marginTop: 6, whiteSpace: "pre-wrap" }}>{a.dados.descricao}</div>}
+          </div>
+        </div>
+        <div style={{ padding: "10px 14px 14px", borderTop: "1px solid #26272B" }}>
+          <div style={{ fontSize: 11.5, fontWeight: 800, color: "#9A9BA2", letterSpacing: "0.06em", marginBottom: 8 }}>
+            {passada ? "PRESENTES" : "QUEM VAI"} · {lista.length}{vagas ? ` de ${vagas} vagas` : ""}
+          </div>
+          {lista.length === 0 ? (
+            <div style={{ fontSize: 13, color: "#6F7076" }}>{passada ? "Ninguém confirmou." : "Ninguém confirmou ainda. Seja o primeiro!"}</div>
+          ) : (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {lista.map(([k, nome]) => (
+                <span key={k} style={{ fontSize: 13, fontWeight: k === eu ? 800 : 600, color: k === eu ? "#0A0A0A" : "#F1EFE9", background: k === eu ? "#E4DE00" : "#26272C", border: `1px solid ${k === eu ? "#E4DE00" : "#3A3B40"}`, borderRadius: 999, padding: "5px 11px" }}>{nome}</span>
+              ))}
+            </div>
+          )}
+          {!passada && (
+            <button
+              onClick={() => !lotada && onCheckin(a)}
+              disabled={ocupado || lotada}
+              style={{ width: "100%", marginTop: 12, cursor: lotada ? "not-allowed" : "pointer", borderRadius: 12, padding: "13px 14px", fontSize: 15.5, fontWeight: 800, border: confirmado ? "1px solid #4CAF6D" : "none", background: confirmado ? "rgba(76,175,109,0.14)" : lotada ? "#2A2B30" : "#E4DE00", color: confirmado ? "#7FD69A" : lotada ? "#8E8F96" : "#0A0A0A" }}
+            >
+              {confirmado ? "✓ Você vai · tocar para cancelar" : lotada ? "Aula lotada" : "Vou estar nessa aula"}
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  };
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+        <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 22, color: "#E4DE00", flex: 1 }}>Aulas e check-in</div>
+        <button onClick={onAtualizar} style={{ background: "none", border: "1px solid #3A3B40", borderRadius: 999, color: "#B9BABF", fontSize: 12, fontWeight: 700, padding: "5px 12px", cursor: "pointer" }}>Atualizar</button>
+      </div>
+      <div style={{ fontSize: 12.5, color: "#8E8F96", marginBottom: 14, lineHeight: 1.5 }}>Confirme que você vai estar na aula. A equipe vê quem confirmou.</div>
+      {coach && <PrimaryButton onClick={onNova} style={{ width: "100%", marginBottom: 14 }}><Plus size={16} /> Nova aula</PrimaryButton>}
+      {proximas.length === 0 ? <EmptyState text={coach ? "Nenhuma aula programada. Toque em Nova aula." : "Nenhuma aula programada ainda."} /> : proximas.map((a) => renderAula(a, false))}
+      {passadas.length > 0 && (
+        <>
+          <button onClick={() => setVerPassadas(!verPassadas)} style={{ width: "100%", background: "none", border: "none", color: "#9A9BA2", fontSize: 13, fontWeight: 700, cursor: "pointer", padding: "10px 0", display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}>
+            {verPassadas ? "Esconder aulas anteriores" : `Aulas anteriores (${passadas.length})`} {verPassadas ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+          </button>
+          {verPassadas && passadas.map((a) => renderAula(a, true))}
+        </>
+      )}
+      {!coach && (
+        <div style={{ textAlign: "center", marginTop: 18 }}>
+          <button onClick={onAtivarCoach} style={{ background: "none", border: "none", color: "#6F7076", fontSize: 12, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}><Lock size={11} /> Sou o treinador</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 const INFO_ABAS_HYBRID = {
   prova: { titulo: "WORKOUTS · TEMPO DE CADA PROVA", ajuda: "Registre o tempo (ou reps) de cada workout de prova.", vazio: "Nenhum tempo de prova registrado ainda." },
   treino: { titulo: "TREINO ESPECÍFICO", ajuda: "Workouts fechados: use o mesmo nome para comparar a evolução e a equipe.", vazio: "Nenhum treino específico registrado ainda." },
@@ -7883,6 +8027,7 @@ function AcessoHybrid({ onEntrar, erro, entrando, inicial }) {
 
 /* ---------------------------- tela principal da pasta ---------------------------- */
 const ABAS_HYBRID = [
+  { id: "aulas", label: "Aulas", icon: CalendarDays },
   { id: "graduacao", label: "Graduação", icon: Trophy },
   { id: "resultados", label: "Resultados", icon: BarChart3 },
   { id: "prova", label: "Provas", icon: Timer }, // Workouts + simulados HYROX (sub prova)
@@ -7896,13 +8041,14 @@ function HybridCantil() {
   const [carregando, setCarregando] = useState(!!lerSessaoHybrid());
   const [entrando, setEntrando] = useState(false);
   const [erroAcesso, setErroAcesso] = useState("");
-  const [aba, setAba] = useState("graduacao");
+  const [aba, setAba] = useState("aulas");
   const [novoTipo, setNovoTipo] = useState(null);
   const [cfg, setCfg] = useState(GRAD_PADRAO);
   const [coachSenha, setCoachSenha] = useState("");
   const [testeAlvo, setTesteAlvo] = useState(null);
   const [editorAberto, setEditorAberto] = useState(false);
   const [subProva, setSubProva] = useState("workouts");
+  const [novaAula, setNovaAula] = useState(false);
   const [salvando, setSalvando] = useState(false);
   const [toast, setToast] = useState("");
   const mostrarToast = (m) => { setToast(m); setTimeout(() => setToast(""), 2200); };
@@ -7945,6 +8091,47 @@ function HybridCantil() {
     setRegistros((prev) => [novo, ...prev]);
     setTesteAlvo(null);
     mostrarToast(bateu ? "Teste registrado: meta atingida! 🎉" : "Teste registrado");
+  };
+  // ---- aulas e check-in ----
+  const alternarCheckin = async (aula) => {
+    if (salvando) return;
+    const meu = registros.find((r) => r.tipo === "checkin" && r.dados && r.dados.aulaId === aula.id && normalizarTexto(r.atleta) === normalizarTexto(sessao.atleta));
+    setSalvando(true);
+    if (meu) {
+      const ok = await hybridExcluirDb(sessao.codigo, meu.id, sessao.atleta, "");
+      setSalvando(false);
+      if (ok) { setRegistros((prev) => prev.filter((x) => x.id !== meu.id)); mostrarToast("Presença cancelada"); } else mostrarToast("Não consegui cancelar. Tente de novo.");
+      return;
+    }
+    const novo = await hybridSalvarDb(sessao.codigo, { tipo: "checkin", atleta: sessao.atleta, equipe: sessao.equipe, nome: aula.nome, data: aula.data, dados: { aulaId: aula.id } });
+    setSalvando(false);
+    if (!novo) { mostrarToast("Não consegui confirmar. Rode o hybrid_checkin.sql no Supabase."); return; }
+    setRegistros((prev) => [novo, ...prev]);
+    mostrarToast("Presença confirmada! Nos vemos lá 💪");
+  };
+  const salvarAulas = async (lista) => {
+    setSalvando(true);
+    const criadas = [];
+    let falhou = false;
+    for (const item of lista) {
+      const r = await hybridSalvarDb(sessao.codigo, { tipo: "aula", atleta: sessao.atleta, equipe: sessao.equipe, nome: item.nome, data: item.data, dados: { ...item.dados, senha: coachSenha } });
+      if (!r) { falhou = true; break; }
+      criadas.push(r);
+    }
+    setSalvando(false);
+    if (criadas.length) setRegistros((prev) => [...criadas, ...prev]);
+    if (falhou) { mostrarToast(criadas.length ? `Criei ${criadas.length} aula(s) e parei: confira a senha e o hybrid_checkin.sql` : "Não consegui criar a aula. Rode o hybrid_checkin.sql e confira a senha."); return; }
+    setNovaAula(false);
+    mostrarToast(criadas.length > 1 ? `${criadas.length} aulas criadas` : "Aula criada");
+  };
+  const excluirAula = async (aula) => {
+    if (!window.confirm(`Apagar a aula "${aula.nome}" de ${fmtDiaAula(aula.data)} e as confirmações dela?`)) return;
+    const ok = await hybridExcluirDb(sessao.codigo, aula.id, sessao.atleta, coachSenha);
+    if (!ok) { mostrarToast("Não consegui apagar a aula."); return; }
+    const presencas = registros.filter((r) => r.tipo === "checkin" && r.dados && r.dados.aulaId === aula.id);
+    for (const p of presencas) await hybridExcluirDb(sessao.codigo, p.id, sessao.atleta, coachSenha);
+    setRegistros((prev) => prev.filter((x) => x.id !== aula.id && !(x.tipo === "checkin" && x.dados && x.dados.aulaId === aula.id)));
+    mostrarToast("Aula apagada");
   };
   const salvarConfig = async (c) => {
     setSalvando(true);
@@ -8020,7 +8207,11 @@ function HybridCantil() {
         {carregando ? <Spinner /> : (
           <>
             {erroAcesso && <div style={{ color: "#FF8A3D", fontSize: 12.5, marginBottom: 10 }}>{erroAcesso}</div>}
-            {aba === "graduacao" ? (
+            {aba === "aulas" ? (
+              <AulasHybrid registros={registros} sessao={sessao} coach={!!coachSenha} ocupado={salvando}
+                onNova={() => setNovaAula(true)} onCheckin={alternarCheckin} onExcluirAula={excluirAula}
+                onAtualizar={async () => { await carregar(sessao); mostrarToast("Atualizado"); }} onAtivarCoach={ativarCoach} />
+            ) : aba === "graduacao" ? (
               <GraduacaoHybrid cfg={cfg} registros={registros} sessao={sessao} coach={!!coachSenha}
                 onTeste={(req, nivel) => setTesteAlvo({ req, nivel })} onEditar={() => setEditorAberto(true)}
                 onAtivarCoach={ativarCoach} onSairCoach={() => setCoachSenha("")} onExcluir={excluir} />
@@ -8046,10 +8237,15 @@ function HybridCantil() {
           <RegistroHybridForm tipo={novoTipo} sessao={sessao} nomesSugeridos={nomesSugeridos} salvando={salvando} onSalvar={salvar} onCancelar={() => setNovoTipo(null)} />
         </Sheet>
       )}
+      {novaAula && (
+        <Sheet title="Nova aula" onClose={() => setNovaAula(false)}>
+          <AulaHybridForm salvando={salvando} onSalvar={salvarAulas} onCancelar={() => setNovaAula(false)} />
+        </Sheet>
+      )}
       {testeAlvo && (
         <Sheet title="Registrar teste" onClose={() => setTesteAlvo(null)}>
           <TesteHybridForm alvo={testeAlvo} sessao={sessao} coach={!!coachSenha}
-            atletas={[...new Map(registros.map((r) => [normalizarTexto(r.atleta), r.atleta])).values()].sort((x, y) => x.localeCompare(y, "pt-BR"))}
+            atletas={[...new Map(registros.filter((r) => r.tipo !== "aula").map((r) => [normalizarTexto(r.atleta), r.atleta])).values()].sort((x, y) => x.localeCompare(y, "pt-BR"))}
             salvando={salvando} onSalvar={salvarTeste} onCancelar={() => setTesteAlvo(null)} />
         </Sheet>
       )}
