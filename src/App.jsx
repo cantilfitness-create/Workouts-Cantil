@@ -36,7 +36,7 @@ const corDoNivel = (nome) => (NIVEIS.find((n) => n.nome === nome) || NIVEIS[0]).
 // Categoria mãe da Biblioteca de exercícios (botões de filtro)
 const NIVEIS_EXERCICIO = ["Básico", "Intermediário", "Avançado"];
 
-const FORMATOS = ["FOR TIME", "AMRAP", "EMOM", "BLOCO", "TABATA", "RX / SCALED"];
+const FORMATOS = ["FOR TIME", "AMRAP", "EMOM", "CHIPPER", "LADDER", "BLOCO", "TABATA", "RX / SCALED"];
 const GRUPOS_SUGERIDOS = [
   "Ginástica", "Levantamento Olímpico", "Levantamento de Força",
   "Monoestrutural / Cardio", "Core", "Mobilidade",
@@ -7234,14 +7234,77 @@ function ResultadosHybrid({ registros: todosRegistros, sessao }) {
 }
 
 /* ---------------------------- formulário de registro ---------------------------- */
-function RegistroHybridForm({ tipo, sessao, nomesSugeridos, salvando, onSalvar, onCancelar }) {
+// Busca um workout já cadastrado no app (nome, código, data, bloco... qualquer campo) e preenche o formulário
+let CACHE_WORKOUTS_APP = null;
+function BuscaWorkoutApp({ onEscolher }) {
+  const [aberto, setAberto] = useState(false);
+  const [lista, setLista] = useState(CACHE_WORKOUTS_APP);
+  const [carregando, setCarregando] = useState(false);
+  const [q, setQ] = useState("");
+  const [escolhido, setEscolhido] = useState("");
+  const abrir = async () => {
+    setAberto(true);
+    if (!lista) {
+      setCarregando(true);
+      const r = await fetchTodosWorkouts();
+      CACHE_WORKOUTS_APP = r;
+      setLista(r);
+      setCarregando(false);
+    }
+  };
+  const res = lista && q.trim() ? buscarWorkouts(lista, [], q) : null;
+  const itens = res ? res.itens.slice(0, 8) : (lista || []).slice(0, 6);
+  if (!aberto) {
+    return (
+      <div style={{ marginBottom: 14 }}>
+        <button type="button" onClick={abrir} style={{ width: "100%", cursor: "pointer", background: "none", border: "1px dashed #E4DE0088", color: "#E4DE00", borderRadius: 10, padding: "11px 12px", fontSize: 14, fontWeight: 800 }}>
+          🔎 Buscar um treino já cadastrado no app
+        </button>
+        {escolhido && <div style={{ fontSize: 12.5, color: "#7FD69A", marginTop: 6 }}>✓ Importado: {escolhido}. Confira os campos abaixo.</div>}
+      </div>
+    );
+  }
+  return (
+    <div style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 10, padding: 10, marginBottom: 14 }}>
+      <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>
+        <TextInput value={q} onChange={(e) => setQ(e.target.value)} placeholder="Nome, código, tag, exercício..." style={{ flex: 1 }} />
+        <button type="button" onClick={() => setAberto(false)} style={{ background: "none", border: "none", color: "#8E8F96", fontSize: 13, cursor: "pointer" }}>Fechar</button>
+      </div>
+      {carregando && <div style={{ fontSize: 13, color: "#9A9BA2", padding: 6 }}>Carregando treinos...</div>}
+      {!carregando && lista && itens.length === 0 && <div style={{ fontSize: 13, color: "#8E8F96", padding: 6 }}>Nenhum treino encontrado.</div>}
+      {!carregando && !q.trim() && lista && <div style={{ fontSize: 11.5, color: "#6F7076", margin: "0 2px 6px" }}>Mais recentes (digite para buscar em todos):</div>}
+      {itens.map((it) => {
+        const w = it.w || it;
+        const onde = it.trechos && it.trechos[0] ? it.trechos[0].entrada.campo : "";
+        return (
+          <button type="button" key={w.id} onClick={() => { onEscolher(w); setEscolhido(`${w.nome || "Treino"}${w.codigo ? ` · #${w.codigo}` : ""}`); setAberto(false); }}
+            style={{ display: "block", width: "100%", textAlign: "left", cursor: "pointer", background: "#26272C", border: "1px solid #34353B", borderRadius: 8, padding: "9px 11px", marginBottom: 6 }}>
+            <div style={{ fontSize: 14.5, fontWeight: 700, color: "#FFFFFF" }}>{tituloLegivel(w.nome) || "Treino sem nome"}</div>
+            <div style={{ fontSize: 12, color: "#9A9BA2", marginTop: 2 }}>{w.codigo ? `#${w.codigo} · ` : ""}{dataBonita(w.data)}{onde ? ` · achou em: ${onde}` : ""}</div>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function RegistroHybridForm({ tipo, sessao, nomesSugeridos, aptidoes = APTIDOES_HYBRID, salvando, onSalvar, onCancelar }) {
   const [f, setF] = useState({
-    data: dataISOLocal(new Date()), nome: "", aptidao: "", evento: "", formato: "FOR TIME", tempo: "", reps: "", rx: "RX",
+    data: dataISOLocal(new Date()), nome: "", aptidao: "", codigoApp: "", evento: "", formato: "FOR TIME", tempo: "", reps: "", rx: "RX",
     descricao: "", carga: "", obs: "", tipoCorrida: TIPOS_CORRIDA[0], km: "", fc: "", categoria: CATEGORIAS_HYROX[0],
     segs: SEGMENTOS_HYROX.map(() => ""),
   });
   const [erro, setErro] = useState("");
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
+  const importar = (w) => {
+    const blocos = w.blocos || [];
+    const descr = blocos.map((b, i) => [b.titulo || `Bloco ${i + 1}`, b.conteudo].filter(Boolean).join("\n")).join("\n\n").trim();
+    const objetivos = foldTxt(blocos.map((b) => b.objetivos || "").join(" "));
+    const apt = aptidoes.find((x) => objetivos.includes(foldTxt(x)));
+    const fmt = blocos.map((b) => b.formato).find((x) => FORMATOS.includes(x));
+    setF((p) => ({ ...p, nome: tituloLegivel(w.nome) || w.nome || "", descricao: descr || p.descricao, aptidao: apt || p.aptidao, formato: fmt || p.formato, codigoApp: w.codigo || "" }));
+  };
+  const opcoesApt = [...new Set([...aptidoes, f.aptidao].filter(Boolean))];
 
   const totalHyrox = f.segs.map(parseTempo).reduce((s, v) => s + (v || 0), 0);
   const preenchidos = f.segs.filter((s) => parseTempo(s) != null).length;
@@ -7258,7 +7321,7 @@ function RegistroHybridForm({ tipo, sessao, nomesSugeridos, salvando, onSalvar, 
       if (amrap && (!f.reps.trim() || isNaN(reps))) return setErro("Informe as repetições (ex: 142).");
       if (!amrap && tempoSeg == null) return setErro("Informe o tempo no formato mm:ss (ex: 12:45).");
       return onSalvar({ ...base, nome: f.nome.trim(), dados: {
-        aptidao: f.aptidao, formato: f.formato, rx: f.rx, evento: f.evento.trim(), descricao: f.descricao.trim(), carga: f.carga.trim(), obs: f.obs.trim(),
+        aptidao: f.aptidao, workoutCodigo: f.codigoApp || "", formato: f.formato, rx: f.rx, evento: f.evento.trim(), descricao: f.descricao.trim(), carga: f.carga.trim(), obs: f.obs.trim(),
         ...(amrap ? { reps } : { tempoSeg }),
       } });
     }
@@ -7288,14 +7351,19 @@ function RegistroHybridForm({ tipo, sessao, nomesSugeridos, salvando, onSalvar, 
 
       {(tipo === "prova" || tipo === "treino") && (
         <>
+          {tipo === "treino" && <BuscaWorkoutApp onEscolher={importar} />}
           <Field label={tipo === "prova" ? "Workout / prova" : "Workout fechado"}>
             <TextInput list="hy-nomes" value={f.nome} onChange={(e) => set("nome", e.target.value)} placeholder={tipo === "prova" ? "Ex: Workout 1 – Fran" : "Ex: Murph, Cindy, 5 rounds..."} />
             <datalist id="hy-nomes">{nomesSugeridos.map((n) => <option key={n} value={n} />)}</datalist>
           </Field>
           <Field label="Aptidão principal (organiza os workouts)">
-            <Select value={f.aptidao} onChange={(e) => set("aptidao", e.target.value)}>
+            <Select value={f.aptidao} onChange={(e) => {
+              if (e.target.value === "__nova__") { const t = (window.prompt("Nome da nova aptidão:") || "").trim(); if (t) set("aptidao", t); }
+              else set("aptidao", e.target.value);
+            }}>
               <option value="">Escolha a aptidão…</option>
-              {APTIDOES_HYBRID.map((o) => <option key={o} value={o}>{o}</option>)}
+              {opcoesApt.map((o) => <option key={o} value={o}>{o}</option>)}
+              <option value="__nova__">＋ Criar nova aptidão…</option>
             </Select>
           </Field>
           {tipo === "prova" && <Field label="Evento (opcional)"><TextInput value={f.evento} onChange={(e) => set("evento", e.target.value)} placeholder="Ex: Campeonato Interno, Open" /></Field>}
@@ -7912,9 +7980,9 @@ function AulasHybrid({ registros, sessao, coach, ocupado, onNova, onCheckin, onE
             <button
               onClick={() => !lotada && onCheckin(a)}
               disabled={ocupado || lotada}
-              style={{ ...pill, cursor: lotada ? "not-allowed" : "pointer", border: `1px solid ${confirmado ? "#4CAF6D" : lotada ? "#3A3B40" : "#E4DE00"}`, background: confirmado ? "rgba(76,175,109,0.16)" : "transparent", color: confirmado ? "#7FD69A" : lotada ? "#6F7076" : "#E4DE00" }}
+              style={{ ...pill, padding: "8px 14px", fontSize: 13.5, cursor: lotada ? "not-allowed" : "pointer", border: `1px solid ${confirmado ? "#4CAF6D" : lotada ? "#3A3B40" : "#E4DE00"}`, background: confirmado ? "rgba(76,175,109,0.16)" : "transparent", color: confirmado ? "#7FD69A" : lotada ? "#6F7076" : "#E4DE00" }}
             >
-              {confirmado ? "✓ Vou" : lotada ? "Lotada" : "Vou"}
+              {confirmado ? "✓ Check-in confirmado" : lotada ? "Lotada" : "Check-in"}
             </button>
           )}
           {coach && <Trash2 size={15} color="#6F7076" style={{ cursor: "pointer", flexShrink: 0 }} onClick={() => onExcluirAula(a)} />}
@@ -7948,7 +8016,7 @@ function AulasHybrid({ registros, sessao, coach, ocupado, onNova, onCheckin, onE
           {verPassadas && passadas.map((a) => renderAula(a, true))}
         </>
       )}
-      {proximas.length > 0 && <div style={{ fontSize: 12, color: "#55565C", marginTop: 14 }}>Toque em “✓ Vou” para cancelar sua presença.</div>}
+      {proximas.length > 0 && <div style={{ fontSize: 12, color: "#55565C", marginTop: 14 }}>Toque em “✓ Check-in confirmado” para cancelar sua presença.</div>}
       {!coach && (
         <div style={{ marginTop: 22 }}>
           <button onClick={onAtivarCoach} style={{ background: "none", border: "none", color: "#55565C", fontSize: 12, cursor: "pointer", padding: 0, display: "inline-flex", alignItems: "center", gap: 6 }}><Lock size={11} /> Treinador</button>
@@ -8178,6 +8246,12 @@ function HybridCantil() {
     return <div style={fundo}><style>{FONT_IMPORT}</style><AcessoHybrid onEntrar={entrar} erro={erroAcesso} entrando={entrando} inicial={lerSessaoHybrid()} /></div>;
   }
   const nomesSugeridos = [...new Set(registros.filter((r) => r.tipo === "prova" || r.tipo === "treino").map((r) => r.nome))];
+  const aptidoesHy = (() => {
+    const mapa = new Map();
+    [...APTIDOES_HYBRID, ...registros.filter((r) => r.tipo === "prova" || r.tipo === "treino").map((r) => r.dados && r.dados.aptidao), ...cfg.niveis.flatMap((n) => n.reqs.map((r) => r.aptidao))]
+      .filter(Boolean).forEach((x) => { const k = normalizarTexto(x); if (!mapa.has(k)) mapa.set(k, x); });
+    return [...mapa.values()];
+  })();
   return (
     <div onFocus={rolarCampoParaVisivel} style={fundo}>
       <style>{FONT_IMPORT}</style>
@@ -8228,7 +8302,7 @@ function HybridCantil() {
 
       {novoTipo && (
         <Sheet title={INFO_ABAS_HYBRID[novoTipo].titulo} onClose={() => setNovoTipo(null)}>
-          <RegistroHybridForm tipo={novoTipo} sessao={sessao} nomesSugeridos={nomesSugeridos} salvando={salvando} onSalvar={salvar} onCancelar={() => setNovoTipo(null)} />
+          <RegistroHybridForm tipo={novoTipo} sessao={sessao} nomesSugeridos={nomesSugeridos} aptidoes={aptidoesHy} salvando={salvando} onSalvar={salvar} onCancelar={() => setNovoTipo(null)} />
         </Sheet>
       )}
       {novaAula && (
