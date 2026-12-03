@@ -2358,15 +2358,17 @@ function ExecutarTreinoSheet({ w, programacoes, biblioteca, salvando, onFechar, 
   const hojeChave = DIAS_SEMANA[(new Date().getDay() || 7) - 1];
   const [pasta, setPasta] = useState(null);
   const hojeISO = dataISOLocal(new Date());
-  const [dataExec, setDataExec] = useState(hojeISO);
-  const [modoData, setModoData] = useState("hoje"); // hoje | ontem | outro
-  const dtExec = parseDataLocal(dataExec) || new Date();
-  const dia = DIAS_SEMANA[(dtExec.getDay() || 7) - 1];
-  const escolherData = (modo) => {
-    setModoData(modo);
-    if (modo === "hoje") setDataExec(hojeISO);
-    else if (modo === "ontem") { const h = new Date(); setDataExec(dataISOLocal(new Date(h.getFullYear(), h.getMonth(), h.getDate() - 1))); }
-  };
+  const hojeIdx = (new Date().getDay() || 7) - 1; // 0 = segunda ... 6 = domingo
+  const [semOff, setSemOff] = useState(0); // 0 = esta semana, -1 = semana passada...
+  const [diaIdx, setDiaIdx] = useState(hojeIdx);
+  const segHoje = parseDataLocal(segundaDe(hojeISO));
+  const datasSemana = DIAS_SEMANA.map((_, i) => new Date(segHoje.getFullYear(), segHoje.getMonth(), segHoje.getDate() + semOff * 7 + i));
+  const ehFuturo = (i) => dataISOLocal(datasSemana[i]) > hojeISO;
+  const idxSel = ehFuturo(diaIdx) ? hojeIdx : diaIdx;
+  const dtExec = datasSemana[idxSel];
+  const dataExec = dataISOLocal(dtExec);
+  const dia = DIAS_SEMANA[idxSel];
+  const dm = (d) => `${pad2(d.getDate())}/${pad2(d.getMonth() + 1)}`;
   const [itens, setItens] = useState([]);
 
   const nomesPastas = [PASTA_CT];
@@ -2439,19 +2441,31 @@ function ExecutarTreinoSheet({ w, programacoes, biblioteca, salvando, onFechar, 
             <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF", letterSpacing: "0.03em", textTransform: "uppercase" }}>{pasta}</span>
           </div>
 
-          <div style={{ fontSize: 12, color: "#8E8F96", marginBottom: 6 }}>Quando foi executado?</div>
-          <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 8 }}>
-            {[["hoje", "Hoje"], ["ontem", "Ontem"], ["outro", "Outro dia"]].map(([id, rot]) => (
-              <button key={id} onClick={() => escolherData(id)} style={chipDia(modoData === id)}>{rot}</button>
-            ))}
-          </div>
-          {modoData === "outro" && (
-            <div style={{ marginBottom: 8 }}>
-              <TextInput type="date" value={dataExec} max={hojeISO} onChange={(e) => { if (e.target.value) setDataExec(e.target.value); }} style={estiloDataHora} />
+          <div style={{ fontSize: 12, color: "#8E8F96", marginBottom: 8 }}>Em qual semana e dia o treino foi feito?</div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10 }}>
+            <button type="button" onClick={() => setSemOff(semOff - 1)} style={{ width: 40, height: 40, borderRadius: 10, border: "1px solid #3A3B40", background: "#1C1D20", color: "#E4DE00", fontSize: 22, cursor: "pointer" }}>‹</button>
+            <div style={{ flex: 1, textAlign: "center" }}>
+              <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 17, color: "#FFFFFF" }}>Semana {semanaDoAno(datasSemana[0]).semana}/{semanaDoAno(datasSemana[0]).total}</div>
+              <div style={{ fontSize: 12, color: "#8E8F96" }}>{dm(datasSemana[0])} a {dm(datasSemana[6])}{semOff === 0 ? " · esta semana" : ""}</div>
             </div>
-          )}
+            <button type="button" disabled={semOff >= 0} onClick={() => setSemOff(semOff + 1)} style={{ width: 40, height: 40, borderRadius: 10, border: "1px solid #3A3B40", background: "#1C1D20", color: semOff >= 0 ? "#3A3B40" : "#E4DE00", fontSize: 22, cursor: semOff >= 0 ? "default" : "pointer" }}>›</button>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(7, 1fr)", gap: 5, marginBottom: 10 }}>
+            {DIAS_SEMANA.map((d, i) => {
+              const ativo = i === idxSel;
+              const bloqueado = ehFuturo(i);
+              const hoje = semOff === 0 && i === hojeIdx;
+              return (
+                <button type="button" key={d} disabled={bloqueado} onClick={() => setDiaIdx(i)} style={{ cursor: bloqueado ? "default" : "pointer", opacity: bloqueado ? 0.3 : 1, borderRadius: 10, padding: "8px 0", textAlign: "center", background: ativo ? "#E4DE00" : "#1C1D20", color: ativo ? "#0A0A0A" : "#D0D1D6", border: `1px solid ${ativo ? "#E4DE00" : hoje ? "#E4DE0088" : "#3A3B40"}` }}>
+                  <div style={{ fontSize: 10.5, fontWeight: 800, letterSpacing: "0.04em" }}>{d}</div>
+                  <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, marginTop: 1 }}>{pad2(datasSemana[i].getDate())}</div>
+                  <div style={{ fontSize: 9, fontWeight: 700, height: 11 }}>{hoje ? "hoje" : ""}</div>
+                </button>
+              );
+            })}
+          </div>
           <div style={{ fontSize: 12.5, color: "#E4DE00", fontWeight: 700, marginBottom: 14 }}>
-            {NOMES_DIA[dia]} · {dataExec.slice(8, 10)}/{dataExec.slice(5, 7)}/{dataExec.slice(0, 4)} · semana {semanaDoAno(dtExec).semana}/{semanaDoAno(dtExec).total}
+            {NOMES_DIA[dia]} · {dataExec.slice(8, 10)}/{dataExec.slice(5, 7)}/{dataExec.slice(0, 4)}
           </div>
 
           {jaRegistrado && (
@@ -3092,7 +3106,7 @@ function WorkoutCard({ w, onEditar, onExcluir, onCompartilhar, onDuplicar, onExe
             </div>
           )}
           <div style={{ display: "flex", gap: 10, marginTop: execucoes.length > 0 ? 10 : 18, flexWrap: "wrap" }}>
-            <PrimaryButton onClick={() => onExecutarHoje(w)} style={{ flex: "1 1 100%" }}><Check size={16} /> Treino executado hoje</PrimaryButton>
+            <PrimaryButton onClick={() => onExecutarHoje(w)} style={{ flex: "1 1 100%" }}><Check size={16} /> Treino executado</PrimaryButton>
             <GhostButton onClick={() => onInserirResultado(w)} style={{ flex: "1 1 100%", color: "#E4DE00", borderColor: "#E4DE00" }}><Plus size={15} /> Inserir resultado</GhostButton>
             <GhostButton onClick={() => onCompartilharResultados(w, null)} style={{ flex: "1 1 100%" }}><Share2 size={14} /> Compartilhar resultados (só visualização)</GhostButton>
             <GhostButton onClick={() => onCompartilhar(w)} style={{ flex: "1 1 40%" }}><Share2 size={14} /> Compartilhar treino</GhostButton>
@@ -7602,9 +7616,16 @@ function infoVideo(url) {
   return { link, plataforma: yt ? "YouTube" : ig ? "Instagram" : "Vídeo", cor: yt ? "#FF4B4B" : ig ? "#E1306C" : "#E4DE00" };
 }
 const normalizarLinkVideo = (u) => { const v = infoVideo(u); return v ? v.link : ""; };
-function BotaoVideo({ url }) {
+function BotaoVideo({ url, discreto = false }) {
   const v = infoVideo(url);
   if (!v) return null;
+  if (discreto) {
+    return (
+      <a href={v.link} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12.5, fontWeight: 700, color: v.cor, textDecoration: "none" }}>
+        <PlayCircle size={14} /> Como executar <span style={{ color: "#6F7076", fontWeight: 600 }}>· {v.plataforma}</span>
+      </a>
+    );
+  }
   return (
     <a href={v.link} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()}
       style={{ display: "inline-flex", alignItems: "center", gap: 8, textDecoration: "none", color: "#FFFFFF", background: `${v.cor}22`, border: `1px solid ${v.cor}`, borderRadius: 999, padding: "7px 14px 7px 10px", fontSize: 13.5, fontWeight: 800 }}>
@@ -7617,10 +7638,10 @@ function BotaoVideo({ url }) {
 function FaixaGraduacao({ cor, nome, listras = 0, total = 0 }) {
   const n = Math.min(Math.max(total, 0), 9);
   return (
-    <div style={{ display: "flex", height: 44, borderRadius: 10, overflow: "hidden", boxShadow: "0 4px 14px rgba(0,0,0,0.4)", border: "1px solid rgba(255,255,255,0.12)" }}>
-      <div style={{ flex: 1, background: cor, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'Outfit', sans-serif", fontSize: 19, color: corTextoSobre(cor), letterSpacing: "0.02em" }}>{nome}</div>
+    <div style={{ display: "flex", height: 38, borderRadius: 8, overflow: "hidden" }}>
+      <div style={{ flex: 1, background: cor, display: "flex", alignItems: "center", justifyContent: "center", fontFamily: "'Outfit', sans-serif", fontSize: 17, color: corTextoSobre(cor), letterSpacing: "0.02em" }}>{nome}</div>
       <div style={{ minWidth: 64, background: "#0A0A0A", display: "flex", alignItems: "center", justifyContent: "center", gap: 4, padding: "0 10px" }}>
-        {Array.from({ length: n }).map((_, i) => <span key={i} style={{ width: 5, height: 26, borderRadius: 2, background: i < listras ? "#F1EFE9" : "#34353B" }} />)}
+        {Array.from({ length: n }).map((_, i) => <span key={i} style={{ width: 4, height: 20, borderRadius: 2, background: i < listras ? "#F1EFE9" : "#34353B" }} />)}
       </div>
     </div>
   );
@@ -7768,78 +7789,73 @@ function GraduacaoHybrid({ cfg, registros, sessao, coach, onTeste, onEditar, onA
   const fmtData = (ms) => new Date(ms).toLocaleDateString("pt-BR");
   const diasAte = (ms) => Math.ceil((ms - Date.now()) / DIA_MS);
   const abertoPadrao = (n, i) => abertos[n.id] ?? (alvo ? n.id === alvo.id : i === g.niveis.length - 1);
-
-  // mural: quem está em cada nível
   const nomes = [...new Map(registros.filter((r) => r.tipo !== "aula").map((r) => [normalizarTexto(r.atleta), r.atleta])).values()];
   const mural = nomes.map((nm) => ({ nome: nm, grad: calcularGraduacao(cfg, registros, nm) }));
-  const grupos = [...cfg.niveis.map((n, i) => ({ nivel: n, idx: i, pessoas: mural.filter((m) => m.grad.nivelVig === i) })).reverse(), { nivel: null, idx: -1, pessoas: mural.filter((m) => m.grad.nivelVig === -1) }];
+  const grupos = [...cfg.niveis.map((n, i) => ({ nivel: n, pessoas: mural.filter((m) => m.grad.nivelVig === i) })).reverse(), { nivel: null, pessoas: mural.filter((m) => m.grad.nivelVig === -1) }].filter((x) => x.pessoas.length > 0);
+  const mudo = { fontSize: 12.5, color: "#8E8F96" };
 
   return (
     <div>
-      {/* Sua graduação */}
-      <div style={{ ...cardHy, padding: 16, borderTop: `4px solid ${nivelAtual ? nivelAtual.cor : "#3A3B40"}` }}>
-        <div style={{ fontSize: 11.5, fontWeight: 800, color: "#9A9BA2", letterSpacing: "0.12em", marginBottom: 10 }}>SUA GRADUAÇÃO · {sessao.atleta.toUpperCase()}</div>
-        <FaixaGraduacao cor={nivelAtual ? nivelAtual.cor : "#4A4B52"} nome={nivelAtual ? nivelAtual.nome : "Em formação"} listras={alvo ? alvo.cumpridosVig : 0} total={alvo ? alvo.reqs.length : 0} />
-        <div style={{ marginTop: 12, fontSize: 14.5, color: "#E6E4DE", lineHeight: 1.55 }}>
-          {alvo && alvo.reqs.length > 0 ? (
-            <>Próximo: <b style={{ color: alvo.cor }}>{alvo.nome}</b> · <b>{alvo.cumpridosVig}</b> de {alvo.reqs.length} requisitos cumpridos</>
-          ) : alvo ? (<>O nível <b style={{ color: alvo.cor }}>{alvo.nome}</b> ainda está em desenvolvimento.</>) : (<>Você chegou ao topo da graduação. 🏆</>)}
+      {/* sua graduação */}
+      <div style={{ marginBottom: 18 }}>
+        <div style={{ fontSize: 11.5, fontWeight: 700, color: "#6F7076", letterSpacing: "0.12em", marginBottom: 10 }}>{sessao.atleta.toUpperCase()}</div>
+        <FaixaGraduacao cor={nivelAtual ? nivelAtual.cor : "#3A3B42"} nome={nivelAtual ? nivelAtual.nome : "Em formação"} listras={alvo ? alvo.cumpridosVig : 0} total={alvo ? alvo.reqs.length : 0} />
+        <div style={{ marginTop: 10, fontSize: 14, color: "#9A9BA2" }}>
+          {alvo && alvo.reqs.length > 0 ? (<>Próximo: <b style={{ color: "#F1EFE9" }}>{alvo.nome}</b> · {alvo.cumpridosVig}/{alvo.reqs.length}</>) : alvo ? (<>{alvo.nome} em desenvolvimento</>) : (<>Topo da graduação 🏆</>)}
         </div>
-        {g.retestePendente && <div style={{ marginTop: 10, background: "rgba(255,138,61,0.12)", border: "1px solid #FF8A3D88", borderRadius: 10, padding: "9px 12px", fontSize: 13, color: "#FFB27A", lineHeight: 1.5 }}>⏳ Reteste pendente: alguns testes passaram de {cfg.validadeMeses} meses. Refaça os requisitos marcados em laranja para recuperar seu nível.</div>}
-        {g.venceMs && !g.retestePendente && <div style={{ marginTop: 10, fontSize: 12.5, color: "#9A9BA2" }}>Reteste até <b style={{ color: "#F1EFE9" }}>{fmtData(g.venceMs)}</b> ({diasAte(g.venceMs)} dias) · refaça os testes a cada {cfg.validadeMeses} meses.</div>}
+        {g.retestePendente && <div style={{ marginTop: 8, fontSize: 13, color: "#FFB27A", lineHeight: 1.5 }}>⏳ Reteste pendente: refaça os requisitos marcados em laranja.</div>}
+        {g.venceMs && !g.retestePendente && <div style={{ marginTop: 6, ...mudo }}>Reteste até {fmtData(g.venceMs)} · {diasAte(g.venceMs)} dias</div>}
       </div>
 
-      {/* Escada de níveis */}
-      <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 17, color: "#FFFFFF", margin: "20px 0 10px" }}>Níveis e requisitos</div>
+      {/* níveis e requisitos */}
       {g.niveis.map((n, i) => {
         const aberto = abertoPadrao(n, i);
-        const completo = n.completoVigente;
+        const status = n.reqs.length === 0 ? "Em desenvolvimento" : n.completoVigente ? "Concluído" : !n.liberado ? `Conclua ${g.niveis[i - 1] ? g.niveis[i - 1].nome : "o anterior"}` : "";
         return (
-          <div key={n.id} style={{ ...cardHy, padding: 0, overflow: "hidden", borderLeft: `5px solid ${n.cor}`, opacity: n.liberado || coach ? 1 : 0.8 }}>
-            <button onClick={() => setAbertos({ ...abertos, [n.id]: !aberto })} style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, background: "none", border: "none", cursor: "pointer", padding: "14px 14px", textAlign: "left" }}>
+          <div key={n.id} style={{ borderTop: "1px solid #1F2024" }}>
+            <button onClick={() => setAbertos({ ...abertos, [n.id]: !aberto })} style={{ width: "100%", display: "flex", alignItems: "center", gap: 10, background: "none", border: "none", cursor: "pointer", padding: "16px 0", textAlign: "left" }}>
+              <span style={{ width: 10, height: 10, borderRadius: 5, background: n.cor, flexShrink: 0 }} />
               <span style={{ flex: 1, minWidth: 0 }}>
-                <span style={{ display: "block", fontFamily: "'Outfit', sans-serif", fontSize: 18, color: "#FFFFFF" }}>{n.nome}</span>
-                <span style={{ display: "block", fontSize: 12.5, color: "#9A9BA2", marginTop: 2 }}>
-                  {n.reqs.length === 0 ? "Em desenvolvimento" : completo ? "✓ Nível concluído" : !n.liberado ? `🔒 Conclua ${g.niveis[i - 1] ? g.niveis[i - 1].nome : "o anterior"} para liberar` : `${n.cumpridosVig} de ${n.reqs.length} requisitos`}
-                </span>
+                <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 18, color: "#FFFFFF" }}>{n.nome}</span>
+                {status && <span style={{ ...mudo, marginLeft: 8 }}>{status}</span>}
               </span>
-              {n.reqs.length > 0 && <span style={{ fontSize: 12, fontWeight: 800, color: corTextoSobre(n.cor), background: n.cor, borderRadius: 999, padding: "3px 10px" }}>{n.cumpridosVig}/{n.reqs.length}</span>}
-              {aberto ? <ChevronUp size={20} color="#B9BABF" /> : <ChevronDown size={20} color="#B9BABF" />}
+              {n.reqs.length > 0 && <span style={{ fontSize: 13, color: "#9A9BA2", fontWeight: 700 }}>{n.cumpridosVig}/{n.reqs.length}</span>}
+              {aberto ? <ChevronUp size={18} color="#6F7076" /> : <ChevronDown size={18} color="#6F7076" />}
             </button>
             {aberto && (
-              <div style={{ padding: "0 12px 12px" }}>
-                {n.reqs.length === 0 && <div style={{ fontSize: 13, color: "#8E8F96", padding: "4px 2px 6px" }}>O treinador ainda vai definir os requisitos deste nível.</div>}
+              <div style={{ paddingBottom: 8 }}>
+                {n.reqs.length === 0 && <div style={{ ...mudo, padding: "0 0 10px" }}>O treinador ainda vai definir os requisitos deste nível.</div>}
                 {n.reqs.map((x) => {
                   const rq = x.req;
                   const estado = x.vigente ? "ok" : x.cumprido ? "vencido" : "pendente";
-                  const cor = estado === "ok" ? "#4CAF6D" : estado === "vencido" ? "#FF8A3D" : "#6F7076";
+                  const cor = estado === "ok" ? "#4CAF6D" : estado === "vencido" ? "#FF8A3D" : "#4A4B52";
                   const tAberta = !!tentAbertas[rq.id];
+                  const podeTestar = n.liberado || coach;
                   return (
-                    <div key={rq.id} style={{ background: "#26272C", border: `1px solid ${estado === "pendente" ? "#34353B" : cor + "88"}`, borderRadius: 12, padding: "11px 12px", marginTop: 8 }}>
-                      <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
-                        <span style={{ width: 24, height: 24, borderRadius: 12, background: estado === "pendente" ? "transparent" : cor, border: `2px solid ${cor}`, display: "flex", alignItems: "center", justifyContent: "center", flexShrink: 0, marginTop: 1 }}>
-                          {estado === "ok" && <Check size={14} color="#0A0A0A" />}
-                          {estado === "vencido" && <span style={{ fontSize: 12 }}>⏳</span>}
-                        </span>
+                    <div key={rq.id} style={{ padding: "12px 0", borderTop: "1px solid #18191C" }}>
+                      <div style={{ display: "flex", alignItems: "flex-start", gap: 12 }}>
+                        <span style={{ width: 18, height: 18, borderRadius: 9, border: `2px solid ${cor}`, background: estado === "ok" ? cor : "transparent", flexShrink: 0, marginTop: 3, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 10, color: "#0A0A0A" }}>{estado === "ok" ? "✓" : ""}</span>
                         <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontSize: 10.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.08em", textTransform: "uppercase" }}>{rq.aptidao || "Aptidão"}</div>
-                          <div style={{ fontSize: 16, fontWeight: 700, color: "#FFFFFF", marginTop: 2 }}>{rq.nome}</div>
-                          <div style={{ fontSize: 13, color: "#D0D1D6", marginTop: 2 }}>Meta: <b>{fmtMetaReq(rq)}</b>{rq.detalhe ? <span style={{ color: "#9A9BA2" }}> · {rq.detalhe}</span> : null}</div>
-                          {rq.video && <div style={{ marginTop: 8 }}><BotaoVideo url={rq.video} /></div>}
-                          {x.melhor && <div style={{ fontSize: 12.5, color: "#B9BABF", marginTop: 4 }}>Melhor: <b style={{ color: "#F1EFE9" }}>{fmtResultadoReq(rq, x.melhor.dados)}</b> · {dataCurtaHy(x.melhor.data)}{x.melhor.dados && x.melhor.dados.por === "coach" ? " · ✓ treinador" : ""}</div>}
-                          {estado === "ok" && x.venceMs && <div style={{ fontSize: 12, color: "#4CAF6D", marginTop: 3 }}>Vale até {fmtData(x.venceMs)}</div>}
-                          {estado === "vencido" && <div style={{ fontSize: 12, color: "#FF8A3D", marginTop: 3, fontWeight: 700 }}>Venceu em {fmtData(x.venceMs)} · refaça o teste</div>}
+                          <div style={{ fontSize: 16, fontWeight: 600, color: "#FFFFFF", lineHeight: 1.25 }}>{rq.nome}</div>
+                          <div style={{ ...mudo, marginTop: 2, lineHeight: 1.45 }}>{rq.aptidao ? `${rq.aptidao} · ` : ""}{fmtMetaReq(rq)}{rq.detalhe ? ` · ${rq.detalhe}` : ""}</div>
+                          {x.melhor && <div style={{ fontSize: 12.5, color: estado === "vencido" ? "#FF8A3D" : "#7FB892", marginTop: 4 }}>
+                            {fmtResultadoReq(rq, x.melhor.dados)} · {dataCurtaHy(x.melhor.data)}{x.melhor.dados && x.melhor.dados.por === "coach" ? " · treinador" : ""}
+                            {estado === "ok" && x.venceMs ? ` · vale até ${fmtData(x.venceMs)}` : ""}{estado === "vencido" ? " · vencido" : ""}
+                          </div>}
+                          {(rq.video || x.tentativas.length > 0) && (
+                            <div style={{ display: "flex", alignItems: "center", gap: 14, marginTop: 6, flexWrap: "wrap" }}>
+                              {rq.video && <BotaoVideo url={rq.video} discreto />}
+                              {x.tentativas.length > 0 && <button onClick={() => setTentAbertas({ ...tentAbertas, [rq.id]: !tAberta })} style={{ background: "none", border: "none", padding: 0, color: "#6F7076", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}>{tAberta ? "Ocultar tentativas" : `Tentativas (${x.tentativas.length})`}</button>}
+                            </div>
+                          )}
                         </div>
-                      </div>
-                      <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
-                        {(n.liberado || coach) && <button onClick={() => onTeste(rq, n)} style={{ flex: 1, cursor: "pointer", background: estado === "ok" ? "none" : "#E4DE00", color: estado === "ok" ? "#E4DE00" : "#0A0A0A", border: "1px solid #E4DE00", borderRadius: 10, padding: "9px 10px", fontSize: 13.5, fontWeight: 800 }}>{estado === "ok" ? "Refazer teste" : estado === "vencido" ? "Refazer agora" : "Registrar teste"}</button>}
-                        {x.tentativas.length > 0 && <button onClick={() => setTentAbertas({ ...tentAbertas, [rq.id]: !tAberta })} style={{ cursor: "pointer", background: "none", border: "1px solid #3A3B40", color: "#B9BABF", borderRadius: 10, padding: "9px 12px", fontSize: 12.5, fontWeight: 700 }}>{tAberta ? "Ocultar" : `Tentativas (${x.tentativas.length})`}</button>}
+                        {podeTestar && <button onClick={() => onTeste(rq, n)} style={{ flexShrink: 0, cursor: "pointer", background: "transparent", border: `1px solid ${estado === "ok" ? "#3A3B40" : "#E4DE00"}`, color: estado === "ok" ? "#9A9BA2" : "#E4DE00", borderRadius: 999, padding: "7px 14px", fontSize: 13, fontWeight: 800 }}>{estado === "pendente" ? "Testar" : "Refazer"}</button>}
                       </div>
                       {tAberta && x.tentativas.map((t) => (
-                        <div key={t.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "#D0D1D6", padding: "6px 0", borderTop: "1px solid #34353B", marginTop: 6 }}>
-                          <span style={{ width: 52, color: "#8E8F96" }}>{dataCurtaHy(t.data)}</span>
-                          <span style={{ flex: 1 }}><b>{fmtResultadoReq(rq, t.dados)}</b> {cumpreRequisito(rq, t.dados) ? <span style={{ color: "#4CAF6D" }}>✓</span> : <span style={{ color: "#8E8F96" }}>não atingiu</span>}{t.dados && t.dados.por === "coach" ? " · treinador" : ""}</span>
-                          <Trash2 size={14} color="#8E8F96" style={{ cursor: "pointer" }} onClick={() => onExcluir(t)} />
+                        <div key={t.id} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "#B9BABF", padding: "6px 0 0 30px" }}>
+                          <span style={{ width: 46, color: "#6F7076" }}>{dataCurtaHy(t.data)}</span>
+                          <span style={{ flex: 1 }}><b>{fmtResultadoReq(rq, t.dados)}</b> {cumpreRequisito(rq, t.dados) ? <span style={{ color: "#4CAF6D" }}>✓</span> : <span style={{ color: "#6F7076" }}>não atingiu</span>}</span>
+                          <Trash2 size={13} color="#6F7076" style={{ cursor: "pointer" }} onClick={() => onExcluir(t)} />
                         </div>
                       ))}
                     </div>
@@ -7851,42 +7867,36 @@ function GraduacaoHybrid({ cfg, registros, sessao, coach, onTeste, onEditar, onA
         );
       })}
 
-      {/* Quem está com você */}
-      <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 17, color: "#FFFFFF", margin: "24px 0 4px" }}>Quem está com você</div>
-      <div style={{ fontSize: 12, color: "#8E8F96", marginBottom: 10 }}>Os graduados da equipe, por nível.</div>
-      {grupos.map(({ nivel, idx, pessoas }) => (
-        <div key={nivel ? nivel.id : "formacao"} style={{ ...cardHy, padding: "12px 14px", borderLeft: `5px solid ${nivel ? nivel.cor : "#4A4B52"}` }}>
-          <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: pessoas.length ? 10 : 0 }}>
-            <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF", flex: 1 }}>{nivel ? nivel.nome : "Em formação"}</span>
-            <span style={{ fontSize: 12, fontWeight: 800, color: "#B9BABF" }}>{pessoas.length}</span>
+      {/* quem está com você */}
+      <div style={{ borderTop: "1px solid #1F2024", paddingTop: 18, marginTop: 4 }}>
+        <div style={{ fontSize: 11.5, fontWeight: 700, color: "#6F7076", letterSpacing: "0.12em", marginBottom: 8 }}>QUEM ESTÁ COM VOCÊ</div>
+        {grupos.length === 0 && <div style={mudo}>Ninguém ainda.</div>}
+        {grupos.map(({ nivel, pessoas }) => (
+          <div key={nivel ? nivel.id : "formacao"} style={{ padding: "6px 0", fontSize: 14, lineHeight: 1.6 }}>
+            <span style={{ color: nivel ? nivel.cor : "#8E8F96", fontWeight: 800 }}>{nivel ? nivel.nome : "Em formação"}</span>
+            <span style={{ color: "#6F7076" }}> · </span>
+            {pessoas.map((p, idx) => {
+              const eu = normalizarTexto(p.nome) === normalizarTexto(sessao.atleta);
+              return <span key={p.nome} style={{ color: eu ? "#E4DE00" : "#C9CAD0", fontWeight: eu ? 700 : 500 }}>{p.nome}{p.grad.retestePendente ? " ⏳" : ""}{idx < pessoas.length - 1 ? ", " : ""}</span>;
+            })}
           </div>
-          {pessoas.length === 0 ? <div style={{ fontSize: 12, color: "#6F7076", marginTop: 6 }}>Ninguém ainda{nivel ? ". Você pode ser o primeiro!" : "."}</div> : (
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {pessoas.map((p) => {
-                const eu = normalizarTexto(p.nome) === normalizarTexto(sessao.atleta);
-                return <span key={p.nome} style={{ fontSize: 13, fontWeight: eu ? 800 : 600, color: eu ? "#0A0A0A" : "#F1EFE9", background: eu ? "#E4DE00" : "#26272C", border: `1px solid ${eu ? "#E4DE00" : "#3A3B40"}`, borderRadius: 999, padding: "5px 11px" }}>{p.nome}{p.grad.retestePendente ? " ⏳" : ""}</span>;
-              })}
-            </div>
-          )}
-        </div>
-      ))}
+        ))}
+      </div>
 
-      {/* Treinador */}
-      <div style={{ marginTop: 22, textAlign: "center" }}>
+      {/* treinador */}
+      <div style={{ marginTop: 22 }}>
         {coach ? (
-          <>
-            <PrimaryButton onClick={onEditar} style={{ width: "100%" }}><SlidersHorizontal size={15} /> Editar níveis e requisitos</PrimaryButton>
-            <button onClick={onSairCoach} style={{ background: "none", border: "none", color: "#8E8F96", fontSize: 12, marginTop: 10, cursor: "pointer", textDecoration: "underline" }}>Sair do modo treinador</button>
-            <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 6 }}>No modo treinador, "Registrar teste" permite escolher qualquer atleta.</div>
-          </>
+          <div style={{ display: "flex", alignItems: "center", gap: 16, flexWrap: "wrap" }}>
+            <button onClick={onEditar} style={{ background: "none", border: "1px solid #E4DE00", color: "#E4DE00", borderRadius: 999, padding: "7px 16px", fontSize: 13, fontWeight: 800, cursor: "pointer" }}>Editar níveis e requisitos</button>
+            <button onClick={onSairCoach} style={{ background: "none", border: "none", color: "#6F7076", fontSize: 12, cursor: "pointer", textDecoration: "underline", padding: 0 }}>Sair do modo treinador</button>
+          </div>
         ) : (
-          <button onClick={onAtivarCoach} style={{ background: "none", border: "none", color: "#8E8F96", fontSize: 12.5, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}><Lock size={12} /> Modo treinador</button>
+          <button onClick={onAtivarCoach} style={{ background: "none", border: "none", color: "#55565C", fontSize: 12, cursor: "pointer", padding: 0, display: "inline-flex", alignItems: "center", gap: 6 }}><Lock size={11} /> Treinador</button>
         )}
       </div>
     </div>
   );
 }
-
 
 /* =================================================================
    AULAS + CHECK-IN · o treinador programa as aulas; cada aluno confirma "vou estar nessa aula"
