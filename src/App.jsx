@@ -7890,74 +7890,68 @@ function AulasHybrid({ registros, sessao, coach, ocupado, onNova, onCheckin, onE
     checks.filter((c) => c.dados && c.dados.aulaId === id).sort((x, y) => String(x.criadoEm).localeCompare(String(y.criadoEm))).forEach((c) => { const k = normalizarTexto(c.atleta); if (!mapa.has(k)) mapa.set(k, c.atleta); });
     return [...mapa.entries()];
   };
+  const pill = { cursor: "pointer", borderRadius: 999, padding: "8px 18px", fontSize: 14, fontWeight: 800, background: "transparent", whiteSpace: "nowrap", flexShrink: 0 };
   const renderAula = (a, passada) => {
     const lista = quemVai(a.id);
     const confirmado = lista.some(([k]) => k === eu);
     const vagas = a.dados && a.dados.vagas;
     const lotada = !!vagas && lista.length >= vagas && !confirmado;
     const diaHoje = a.data === hoje;
+    const dia = DIAS_CURTOS[new Date(`${a.data}T12:00:00`).getDay()];
+    const hora = a.dados && a.dados.hora;
     return (
-      <div key={a.id} style={{ ...cardHy, padding: 0, overflow: "hidden", border: confirmado ? "1px solid #4CAF6D99" : "1px solid #26272B", opacity: passada ? 0.8 : 1 }}>
-        <div style={{ display: "flex", alignItems: "stretch" }}>
-          <div style={{ width: 74, background: diaHoje ? "#E4DE00" : "#26272C", color: diaHoje ? "#0A0A0A" : "#FFFFFF", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", padding: "10px 4px", flexShrink: 0 }}>
-            <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.08em", textTransform: "uppercase" }}>{diaHoje ? "hoje" : DIAS_CURTOS[new Date(`${a.data}T12:00:00`).getDay()]}</div>
-            <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 22, lineHeight: 1.1 }}>{a.data.slice(8, 10)}/{a.data.slice(5, 7)}</div>
-            {a.dados && a.dados.hora && <div style={{ fontSize: 13, fontWeight: 800, marginTop: 2 }}>{a.dados.hora}</div>}
-          </div>
-          <div style={{ flex: 1, minWidth: 0, padding: "12px 14px" }}>
-            <div style={{ display: "flex", alignItems: "flex-start", gap: 8 }}>
-              <div style={{ flex: 1, minWidth: 0, fontFamily: "'Outfit', sans-serif", fontSize: 18, color: "#FFFFFF", lineHeight: 1.2 }}>{a.nome}</div>
-              {coach && <Trash2 size={16} color="#E6483F" style={{ cursor: "pointer", flexShrink: 0, marginTop: 3 }} onClick={() => onExcluirAula(a)} />}
+      <div key={a.id} style={{ padding: "16px 0", borderBottom: "1px solid #1F2024", opacity: passada ? 0.65 : 1 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 12.5, fontWeight: 700, letterSpacing: "0.05em", color: diaHoje ? "#E4DE00" : "#8E8F96", textTransform: "uppercase" }}>
+              {diaHoje ? "Hoje" : dia} · {a.data.slice(8, 10)}/{a.data.slice(5, 7)}{hora ? ` · ${hora}` : ""}
             </div>
-            {a.dados && a.dados.descricao && <div style={{ fontSize: 14, color: "#D0D1D6", lineHeight: 1.5, marginTop: 6, whiteSpace: "pre-wrap" }}>{a.dados.descricao}</div>}
+            <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 18, color: "#FFFFFF", marginTop: 3, lineHeight: 1.2 }}>{a.nome}</div>
           </div>
-        </div>
-        <div style={{ padding: "10px 14px 14px", borderTop: "1px solid #26272B" }}>
-          <div style={{ fontSize: 11.5, fontWeight: 800, color: "#9A9BA2", letterSpacing: "0.06em", marginBottom: 8 }}>
-            {passada ? "PRESENTES" : "QUEM VAI"} · {lista.length}{vagas ? ` de ${vagas} vagas` : ""}
-          </div>
-          {lista.length === 0 ? (
-            <div style={{ fontSize: 13, color: "#6F7076" }}>{passada ? "Ninguém confirmou." : "Ninguém confirmou ainda. Seja o primeiro!"}</div>
-          ) : (
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {lista.map(([k, nome]) => (
-                <span key={k} style={{ fontSize: 13, fontWeight: k === eu ? 800 : 600, color: k === eu ? "#0A0A0A" : "#F1EFE9", background: k === eu ? "#E4DE00" : "#26272C", border: `1px solid ${k === eu ? "#E4DE00" : "#3A3B40"}`, borderRadius: 999, padding: "5px 11px" }}>{nome}</span>
-              ))}
-            </div>
-          )}
           {!passada && (
             <button
               onClick={() => !lotada && onCheckin(a)}
               disabled={ocupado || lotada}
-              style={{ width: "100%", marginTop: 12, cursor: lotada ? "not-allowed" : "pointer", borderRadius: 12, padding: "13px 14px", fontSize: 15.5, fontWeight: 800, border: confirmado ? "1px solid #4CAF6D" : "none", background: confirmado ? "rgba(76,175,109,0.14)" : lotada ? "#2A2B30" : "#E4DE00", color: confirmado ? "#7FD69A" : lotada ? "#8E8F96" : "#0A0A0A" }}
+              style={{ ...pill, cursor: lotada ? "not-allowed" : "pointer", border: `1px solid ${confirmado ? "#4CAF6D" : lotada ? "#3A3B40" : "#E4DE00"}`, background: confirmado ? "rgba(76,175,109,0.16)" : "transparent", color: confirmado ? "#7FD69A" : lotada ? "#6F7076" : "#E4DE00" }}
             >
-              {confirmado ? "✓ Você vai · tocar para cancelar" : lotada ? "Aula lotada" : "Vou estar nessa aula"}
+              {confirmado ? "✓ Vou" : lotada ? "Lotada" : "Vou"}
             </button>
           )}
+          {coach && <Trash2 size={15} color="#6F7076" style={{ cursor: "pointer", flexShrink: 0 }} onClick={() => onExcluirAula(a)} />}
+        </div>
+        {a.dados && a.dados.descricao && <div style={{ fontSize: 14, color: "#B9BABF", lineHeight: 1.5, marginTop: 8, whiteSpace: "pre-wrap" }}>{a.dados.descricao}</div>}
+        <div style={{ fontSize: 13.5, color: "#8E8F96", marginTop: 8, lineHeight: 1.5 }}>
+          {lista.length === 0 ? (passada ? "Sem presenças" : "Ninguém confirmou ainda") : lista.map(([k, nome], idx) => (
+            <span key={k} style={{ color: k === eu ? "#E4DE00" : "#C9CAD0", fontWeight: k === eu ? 700 : 500 }}>{nome}{idx < lista.length - 1 ? ", " : ""}</span>
+          ))}
+          {lista.length > 0 && <span style={{ color: "#6F7076" }}>{`  ·  ${lista.length}${vagas ? `/${vagas}` : ""}`}</span>}
+          {lista.length === 0 && vagas ? <span style={{ color: "#6F7076" }}>{`  ·  0/${vagas}`}</span> : null}
         </div>
       </div>
     );
   };
   return (
     <div>
-      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-        <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 22, color: "#E4DE00", flex: 1 }}>Aulas e check-in</div>
-        <button onClick={onAtualizar} style={{ background: "none", border: "1px solid #3A3B40", borderRadius: 999, color: "#B9BABF", fontSize: 12, fontWeight: 700, padding: "5px 12px", cursor: "pointer" }}>Atualizar</button>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+        <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 26, color: "#FFFFFF", flex: 1 }}>Aulas</div>
+        {coach && <button onClick={onNova} style={{ background: "none", border: "1px solid #E4DE00", borderRadius: 999, color: "#E4DE00", fontSize: 13, fontWeight: 800, padding: "6px 14px", cursor: "pointer" }}>+ Nova</button>}
+        <button onClick={onAtualizar} style={{ background: "none", border: "none", color: "#8E8F96", fontSize: 13, fontWeight: 700, padding: "6px 4px", cursor: "pointer" }}>Atualizar</button>
       </div>
-      <div style={{ fontSize: 12.5, color: "#8E8F96", marginBottom: 14, lineHeight: 1.5 }}>Confirme que você vai estar na aula. A equipe vê quem confirmou.</div>
-      {coach && <PrimaryButton onClick={onNova} style={{ width: "100%", marginBottom: 14 }}><Plus size={16} /> Nova aula</PrimaryButton>}
-      {proximas.length === 0 ? <EmptyState text={coach ? "Nenhuma aula programada. Toque em Nova aula." : "Nenhuma aula programada ainda."} /> : proximas.map((a) => renderAula(a, false))}
+      {proximas.length === 0 ? (
+        <div style={{ padding: "40px 0", textAlign: "center", color: "#6F7076", fontSize: 14 }}>{coach ? "Nenhuma aula programada. Toque em + Nova." : "Nenhuma aula programada ainda."}</div>
+      ) : proximas.map((a) => renderAula(a, false))}
       {passadas.length > 0 && (
         <>
-          <button onClick={() => setVerPassadas(!verPassadas)} style={{ width: "100%", background: "none", border: "none", color: "#9A9BA2", fontSize: 13, fontWeight: 700, cursor: "pointer", padding: "10px 0", display: "flex", alignItems: "center", justifyContent: "center", gap: 6 }}>
-            {verPassadas ? "Esconder aulas anteriores" : `Aulas anteriores (${passadas.length})`} {verPassadas ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+          <button onClick={() => setVerPassadas(!verPassadas)} style={{ width: "100%", background: "none", border: "none", color: "#6F7076", fontSize: 13, fontWeight: 700, cursor: "pointer", padding: "14px 0 6px", textAlign: "left" }}>
+            {verPassadas ? "Esconder anteriores" : `Anteriores (${passadas.length})`}
           </button>
           {verPassadas && passadas.map((a) => renderAula(a, true))}
         </>
       )}
+      {proximas.length > 0 && <div style={{ fontSize: 12, color: "#55565C", marginTop: 14 }}>Toque em “✓ Vou” para cancelar sua presença.</div>}
       {!coach && (
-        <div style={{ textAlign: "center", marginTop: 18 }}>
-          <button onClick={onAtivarCoach} style={{ background: "none", border: "none", color: "#6F7076", fontSize: 12, cursor: "pointer", display: "inline-flex", alignItems: "center", gap: 6 }}><Lock size={11} /> Sou o treinador</button>
+        <div style={{ marginTop: 22 }}>
+          <button onClick={onAtivarCoach} style={{ background: "none", border: "none", color: "#55565C", fontSize: 12, cursor: "pointer", padding: 0, display: "inline-flex", alignItems: "center", gap: 6 }}><Lock size={11} /> Treinador</button>
         </div>
       )}
     </div>
