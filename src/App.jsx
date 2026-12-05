@@ -5,7 +5,7 @@ import {
   Users, Lock, Save, Layers, Target, Share2, Check, ArrowLeft,
   PlayCircle, Link as LinkIcon, Megaphone, KeyRound, Star, BookOpen, Sparkles, CalendarDays,
   ClipboardList, AlertCircle, BarChart3, Copy, Folder, SlidersHorizontal, FlaskConical,
-  Activity, Trophy, Unlock, Eye, EyeOff, MapPin, QrCode
+  Activity, Trophy, Unlock, Eye, EyeOff, MapPin, QrCode, Newspaper
 } from "lucide-react";
 import { supabase } from "./supabaseClient.js";
 
@@ -498,6 +498,8 @@ const LIMITE_VISIVEL = 3;
 // Tira do começo da linha o que é quantidade ("40x ", "200 M ", "2-3 20 x ", "G1- ") e deixa só o nome do exercício
 const PREFIXO_QTD = /^\s*(?:[A-Za-z]\d+\s*[-–.)]\s*)?(?:\d[\d.,\-–/']*\s*(?:[xX×]\s*)?(?:(?:km|min|seg|reps?|cal|m|s)\b\s*)?)*/i;
 const limparNome = (t) => normalizarTexto(t).replace(/[^a-z0-9]+/g, " ").trim();
+// Chave usada para CONTAR nos gráficos: "Burpee", "Burpees", "burpee." e "BURPEE " viram a mesma coisa
+const chaveNome = (t) => limparNome(t).split(" ").filter(Boolean).map((w) => (w.length >= 4 && w.endsWith("s") && !w.endsWith("ss") ? w.slice(0, -1) : w)).join(" ");
 
 // Programação da semana atual dentro de uma pasta (ou null)
 function acharProgramacaoDaSemana(programacoes, pasta, dataISO) {
@@ -5084,7 +5086,7 @@ function GraficoRanking({ titulo, ajuda, eventos, unidade = "itens", leitura = "
   const base = mesAtual ? eventos.filter((e) => e.mes === mesAtual) : eventos;
   const grupos = {};
   base.forEach((e) => {
-    const k = normalizarTexto(e.rotulo);
+    const k = chaveNome(e.rotulo);
     if (!k) return;
     if (!grupos[k]) grupos[k] = { rotulo: e.rotulo, n: 0 };
     grupos[k].n++;
@@ -5133,11 +5135,11 @@ function GraficoRanking({ titulo, ajuda, eventos, unidade = "itens", leitura = "
           )}
           {tipoG === "linha" ? (() => {
             const total = {};
-            eventos.forEach((e) => { const k = normalizarTexto(e.rotulo); if (k) { total[k] = total[k] || { rotulo: e.rotulo, n: 0 }; total[k].n++; } });
+            eventos.forEach((e) => { const k = chaveNome(e.rotulo); if (k) { total[k] = total[k] || { rotulo: e.rotulo, n: 0 }; total[k].n++; } });
             const top = Object.values(total).sort((x, y) => y.n - x.n).slice(0, 6);
             const series = top.map((t) => ({
               rotulo: t.rotulo,
-              pontos: meses.map((m) => ({ data: `${m}-01`, valor: eventos.filter((e) => e.mes === m && normalizarTexto(e.rotulo) === normalizarTexto(t.rotulo)).length })),
+              pontos: meses.map((m) => ({ data: `${m}-01`, valor: eventos.filter((e) => e.mes === m && chaveNome(e.rotulo) === chaveNome(t.rotulo)).length })),
             }));
             return (
               <div style={{ marginTop: 12 }}>
@@ -5147,7 +5149,7 @@ function GraficoRanking({ titulo, ajuda, eventos, unidade = "itens", leitura = "
             );
           })() : (<>
           {visiveis.map((l, idx) => (
-            <div key={l.rotulo} onClick={() => { setItemAberto(normalizarTexto(l.rotulo)); setDestinoTxt(""); }} style={{ marginTop: 10, cursor: "pointer" }}>
+            <div key={l.rotulo} onClick={() => { setItemAberto(chaveNome(l.rotulo)); setDestinoTxt(""); }} style={{ marginTop: 10, cursor: "pointer" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
                 <span style={{ width: 18, fontSize: 11, color: "#8E8F96", fontWeight: 700 }}>{idx + 1}º</span>
                 <span style={{ flex: 1, minWidth: 0, fontSize: 13, color: "#F1EFE9", fontWeight: 700 }}>{l.rotulo}</span>
@@ -5169,7 +5171,7 @@ function GraficoRanking({ titulo, ajuda, eventos, unidade = "itens", leitura = "
       )}
 
       {(() => {
-        const ocorr = itemAberto ? base.filter((e) => normalizarTexto(e.rotulo) === itemAberto).sort((x, y) => x.data.localeCompare(y.data)) : [];
+        const ocorr = itemAberto ? base.filter((e) => chaveNome(e.rotulo) === itemAberto).sort((x, y) => x.data.localeCompare(y.data)) : [];
         if (!itemAberto) return null;
         const nome = ocorr[0] ? ocorr[0].rotulo : itemAberto;
         const diaSem = (iso) => ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"][new Date(iso + "T12:00:00").getDay()];
@@ -5210,7 +5212,7 @@ function GraficoRanking({ titulo, ajuda, eventos, unidade = "itens", leitura = "
             <div style={{ fontSize: 12, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.1em", margin: "20px 0 8px" }}>LIMPAR ESTE ITEM DO GRÁFICO</div>
             <Field label="Passar a contar junto com outro nome (unir)">
               <TextInput list="gr-nomes" value={destinoTxt} onChange={(e) => setDestinoTxt(e.target.value)} placeholder="Digite ou escolha o nome que deve valer" />
-              <datalist id="gr-nomes">{rotulosAtuais.filter((r) => normalizarTexto(r) !== itemAberto).map((r) => <option key={r} value={r} />)}</datalist>
+              <datalist id="gr-nomes">{rotulosAtuais.filter((r) => chaveNome(r) !== itemAberto).map((r) => <option key={r} value={r} />)}</datalist>
             </Field>
             <div style={{ display: "flex", gap: 8 }}>
               <PrimaryButton onClick={() => { if (destinoTxt.trim() && onAjustar) { onAjustar(tipo, nome, "renomear", destinoTxt.trim()); setItemAberto(null); } }} style={{ flex: 1 }}><Lock size={13} /> Renomear / unir</PrimaryButton>
@@ -5223,6 +5225,43 @@ function GraficoRanking({ titulo, ajuda, eventos, unidade = "itens", leitura = "
 
       {gerenciar && (
         <Sheet title="Ajustar nomes do gráfico" onClose={() => setGerenciar(false)}>
+          {(() => {
+            // Nomes que parecem ser o mesmo item escrito de jeitos diferentes (ex.: "Burpee" e "Burpee over the bar")
+            if (tipo !== "exercicio") return null;
+            const todos = {};
+            eventos.forEach((e) => { const k = chaveNome(e.rotulo); if (!k) return; if (!todos[k]) todos[k] = { k, rotulo: e.rotulo, n: 0 }; todos[k].n++; });
+            const lista = Object.values(todos);
+            const pares = [];
+            for (let i = 0; i < lista.length; i++) for (let j = i + 1; j < lista.length; j++) {
+              const a = lista[i], b = lista[j];
+              const ta = a.k.split(" "), tb = b.k.split(" ");
+              const contem = (ta.length < tb.length ? ta : tb).every((w) => (ta.length < tb.length ? tb : ta).includes(w));
+              const sim = similaridadeNomes(a.rotulo, b.rotulo);
+              if (sim >= 0.75 || contem) pares.push({ a, b, sim, contem });
+            }
+            pares.sort((x, y) => y.sim - x.sim);
+            return (
+              <div style={{ background: "#1C1D20", border: "1px solid #3A3B40", borderRadius: 10, padding: "12px 14px", marginBottom: 16 }}>
+                <div style={{ fontSize: 12, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.08em", marginBottom: 6 }}>NOMES PARECIDOS NO GRÁFICO</div>
+                {pares.length === 0 ? (
+                  <div style={{ fontSize: 12.5, color: "#8E8F96", lineHeight: 1.5 }}>Nenhum nome parecido encontrado: cada exercício aparece escrito de uma forma só.</div>
+                ) : (
+                  <>
+                    <div style={{ fontSize: 12, color: "#9A9BA2", lineHeight: 1.5, marginBottom: 8 }}>Se for o mesmo exercício, toque para juntar a contagem.</div>
+                    {pares.slice(0, 12).map(({ a, b }) => (
+                      <div key={`${a.k}|${b.k}`} style={{ borderTop: "1px solid #2A2B30", padding: "10px 0 2px" }}>
+                        <div style={{ fontSize: 13.5, color: "#F1EFE9", fontWeight: 700 }}>{a.rotulo} <span style={{ color: "#E4DE00" }}>{a.n}×</span> <span style={{ color: "#6F7076" }}>≈</span> {b.rotulo} <span style={{ color: "#E4DE00" }}>{b.n}×</span></div>
+                        <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                          <GhostButton onClick={() => onAjustar && onAjustar(tipo, b.rotulo, "renomear", a.rotulo)} style={{ flex: 1, padding: "6px 8px", fontSize: 12 }}>Contar tudo como “{a.rotulo}”</GhostButton>
+                          <GhostButton onClick={() => onAjustar && onAjustar(tipo, a.rotulo, "renomear", b.rotulo)} style={{ flex: 1, padding: "6px 8px", fontSize: 12 }}>Contar tudo como “{b.rotulo}”</GhostButton>
+                        </div>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
+            );
+          })()}
           <div style={{ fontSize: 13, color: "#B9BABF", lineHeight: 1.55, marginBottom: 14 }}>
             Itens tirados do gráfico ou renomeados aparecem aqui. Para limpar um novo item, toque nele no gráfico.
             {ocultos > 0 && <> No momento, <b style={{ color: "#F1EFE9" }}>{ocultos}</b> ocorrência{ocultos === 1 ? "" : "s"} {ocultos === 1 ? "está" : "estão"} fora da conta.</>}
@@ -5251,7 +5290,7 @@ function GraficosProgramacao({ programacoes, biblioteca = [], senha, onProgramac
 
   // nomes parecidos (apelidos) contam como o exercício principal
   const canon = {};
-  biblioteca.forEach((b) => variantesDe(b).forEach((v) => { const k = limparNome(v); if (k) canon[k] = b.nome; }));
+  biblioteca.forEach((b) => variantesDe(b).forEach((v) => { const k = chaveNome(v); if (k) canon[k] = b.nome; }));
   const ocorr = [];
   let semData = 0;
   programacoes.forEach((p) => {
@@ -5265,7 +5304,7 @@ function GraficosProgramacao({ programacoes, biblioteca = [], senha, onProgramac
       const mes = data.slice(0, 7);
       exerciciosDoDia(d).forEach((e, k) => {
         const nome = (e.nome || "").trim();
-        ocorr.push({ progId: p.id, progNome: p.nome || "", diaIdx: i, exIdx: k, data, mes, nome, objetivo: (e.objetivo || "").trim(), canon: nome ? canon[limparNome(nome)] || nome : "" });
+        ocorr.push({ progId: p.id, progNome: p.nome || "", diaIdx: i, exIdx: k, data, mes, nome, objetivo: (e.objetivo || "").trim(), canon: nome ? canon[chaveNome(nome)] || nome : "" });
       });
     });
   });
@@ -8097,6 +8136,147 @@ function AcessoHybrid({ onEntrar, erro, entrando, inicial }) {
   );
 }
 
+/* =================================================================
+   NOTÍCIAS · links de vídeo (YouTube Shorts / Instagram) que o treinador posta e que saem sozinhos em 30 dias.
+   Tabela e funções: rode hybrid_noticias.sql no Supabase. Só o treinador (senha) publica e apaga.
+================================================================= */
+const DIAS_NOTICIA = 30;
+const noticiaFromDb = (r) => ({
+  id: r.id, titulo: r.titulo || "", link: r.link || "", texto: r.texto || "", autor: r.autor || "",
+  criadoEm: r.criado_em, expiraEm: r.expira_em,
+});
+async function hybridNoticiasListarDb(codigo) {
+  const { data, error } = await supabase.rpc("hybrid_noticias_listar", { p_codigo: codigo });
+  if (error) { console.error(error); return { erro: true }; }
+  return { dados: (data || []).map(noticiaFromDb) };
+}
+async function hybridNoticiaSalvarDb(codigo, senha, n) {
+  const { data, error } = await supabase.rpc("hybrid_noticia_salvar", {
+    p_codigo: codigo, p_senha: senha, p_titulo: n.titulo || "", p_link: n.link, p_texto: n.texto || "", p_autor: n.autor || "",
+  });
+  if (error) { console.error(error); return null; }
+  return noticiaFromDb(data);
+}
+async function hybridNoticiaExcluirDb(codigo, senha, id) {
+  const { data, error } = await supabase.rpc("hybrid_noticia_excluir", { p_codigo: codigo, p_senha: senha, p_id: id });
+  if (error) { console.error(error); return false; }
+  return !!data;
+}
+// Capa do vídeo a partir só do link. YouTube/Shorts: miniatura oficial. Instagram: tenta a imagem pública do post
+// (o Instagram pode bloquear; nesse caso o cartão mostra o ícone da plataforma e o link continua clicável).
+function capaDoLink(url) {
+  const v = infoVideo(url);
+  if (!v) return null;
+  let u;
+  try { u = new URL(v.link); } catch { return null; }
+  const host = u.hostname.replace(/^www\./, "").toLowerCase();
+  const partes = u.pathname.split("/").filter(Boolean);
+  let img = "";
+  let vertical = false;
+  if (/(^|\.)youtu\.be$/.test(host)) {
+    if (/^[\w-]{6,15}$/.test(partes[0] || "")) img = `https://i.ytimg.com/vi/${partes[0]}/hqdefault.jpg`;
+  } else if (/(^|\.)youtube\.com$/.test(host)) {
+    const i = partes.findIndex((x) => ["shorts", "embed", "live", "v"].includes(x));
+    const id = i >= 0 ? partes[i + 1] : u.searchParams.get("v");
+    if (partes[i] === "shorts") vertical = true;
+    if (id && /^[\w-]{6,15}$/.test(id)) img = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
+  } else if (/(^|\.)instagram\.com$/.test(host)) {
+    const i = partes.findIndex((x) => ["p", "reel", "reels", "tv"].includes(x));
+    if (i >= 0 && partes[i + 1]) { img = `https://www.instagram.com/${partes[i] === "reels" ? "reel" : partes[i]}/${partes[i + 1]}/media/?size=l`; vertical = partes[i] !== "p"; }
+  }
+  return { ...v, img, vertical };
+}
+const diasRestantesNoticia = (expiraEm) => Math.max(0, Math.ceil((new Date(expiraEm).getTime() - Date.now()) / 86400000));
+
+function CapaLink({ capa, w = 88, h = 120 }) {
+  const [erro, setErro] = useState(false);
+  const cor = capa ? capa.cor : "#E4DE00";
+  return (
+    <div style={{ width: w, height: h, flexShrink: 0, borderRadius: 10, overflow: "hidden", background: `linear-gradient(160deg, ${cor}33, #1C1D20)`, display: "flex", alignItems: "center", justifyContent: "center", position: "relative" }}>
+      {capa && capa.img && !erro ? (
+        <img src={capa.img} alt="" loading="lazy" referrerPolicy="no-referrer" onError={() => setErro(true)} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+      ) : (
+        <PlayCircle size={34} color={cor} />
+      )}
+      {capa && capa.img && !erro && <PlayCircle size={26} color="#FFFFFF" style={{ position: "absolute", opacity: 0.9, filter: "drop-shadow(0 1px 3px rgba(0,0,0,.6))" }} />}
+    </div>
+  );
+}
+
+function NovaNoticiaForm({ salvando, onSalvar, onCancelar }) {
+  const [link, setLink] = useState("");
+  const [titulo, setTitulo] = useState("");
+  const [texto, setTexto] = useState("");
+  const [erro, setErro] = useState("");
+  const capa = capaDoLink(link);
+  const confirmar = () => {
+    if (!capa) return setErro("Cole o endereço completo do vídeo (YouTube Shorts ou Instagram).");
+    onSalvar({ link: capa.link, titulo: titulo.trim(), texto: texto.trim() });
+  };
+  return (
+    <div>
+      <Field label="Link do vídeo (Shorts ou Instagram)"><TextInput value={link} onChange={(e) => { setLink(e.target.value); setErro(""); }} placeholder="https://www.instagram.com/reel/..." autoCapitalize="none" autoCorrect="off" /></Field>
+      {capa && (
+        <div style={{ display: "flex", gap: 12, alignItems: "center", marginBottom: 14 }}>
+          <CapaLink key={capa.link} capa={capa} w={66} h={90} />
+          <div style={{ fontSize: 12.5, color: "#9A9BA2", lineHeight: 1.45 }}>Prévia da capa · <b style={{ color: capa.cor }}>{capa.plataforma}</b>. Se a capa não aparecer, o cartão usa o ícone e o link continua clicável.</div>
+        </div>
+      )}
+      <Field label="Título (opcional)"><TextInput value={titulo} onChange={(e) => setTitulo(e.target.value)} placeholder="Ex.: Técnica de transição no Hyrox" /></Field>
+      <Field label="Comentário (opcional)"><AutoTextArea value={texto} onChange={(e) => setTexto(e.target.value)} placeholder="Uma linha sobre o vídeo..." style={{ minHeight: 70 }} /></Field>
+      <div style={{ fontSize: 12, color: "#8E8F96", marginBottom: 12 }}>A notícia some sozinha depois de {DIAS_NOTICIA} dias.</div>
+      {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginBottom: 10 }}>{erro}</div>}
+      <div style={{ display: "flex", gap: 10 }}>
+        <GhostButton onClick={onCancelar} style={{ flex: 1 }}>Cancelar</GhostButton>
+        <PrimaryButton onClick={confirmar} disabled={salvando} style={{ flex: 2 }}><Save size={16} /> {salvando ? "Publicando..." : "Publicar"}</PrimaryButton>
+      </div>
+    </div>
+  );
+}
+
+function NoticiasHybrid({ noticias, coach, onNova, onExcluir, onAtualizar, onAtivarCoach }) {
+  const agora = Date.now();
+  const lista = Array.isArray(noticias) ? noticias.filter((n) => new Date(n.expiraEm).getTime() > agora).sort((x, y) => String(y.criadoEm).localeCompare(String(x.criadoEm))) : [];
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 6 }}>
+        <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 26, color: "#FFFFFF", flex: 1 }}>Notícias</div>
+        {coach && <button onClick={onNova} style={{ background: "none", border: "1px solid #E4DE00", borderRadius: 999, color: "#E4DE00", fontSize: 13, fontWeight: 800, padding: "6px 14px", cursor: "pointer" }}>+ Nova</button>}
+        <button onClick={onAtualizar} style={{ background: "none", border: "none", color: "#8E8F96", fontSize: 13, fontWeight: 700, padding: "6px 4px", cursor: "pointer" }}>Atualizar</button>
+      </div>
+      <div style={{ fontSize: 12, color: "#8E8F96", marginBottom: 8, lineHeight: 1.4 }}>Vídeos e novidades da equipe. Cada notícia fica {DIAS_NOTICIA} dias e sai sozinha.</div>
+      {noticias === null ? <Spinner /> : noticias === "erro" ? (
+        <div style={{ padding: "30px 0", textAlign: "center", color: "#FF8A3D", fontSize: 13.5, lineHeight: 1.5 }}>Não consegui carregar as notícias. Confirme se rodou o hybrid_noticias.sql no Supabase.</div>
+      ) : lista.length === 0 ? (
+        <div style={{ padding: "40px 0", textAlign: "center", color: "#6F7076", fontSize: 14 }}>{coach ? "Nenhuma notícia. Toque em + Nova." : "Nenhuma notícia por enquanto."}</div>
+      ) : lista.map((n) => {
+        const capa = capaDoLink(n.link);
+        const dias = diasRestantesNoticia(n.expiraEm);
+        return (
+          <a key={n.id} href={n.link} target="_blank" rel="noopener noreferrer"
+            style={{ display: "flex", gap: 12, alignItems: "stretch", textDecoration: "none", background: "#1A1B1E", border: "1px solid #26272B", borderLeft: `3px solid ${capa ? capa.cor : "#E4DE00"}`, borderRadius: 12, padding: 10, marginTop: 12 }}>
+            <CapaLink key={n.link} capa={capa} />
+            <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.06em", color: capa ? capa.cor : "#E4DE00", textTransform: "uppercase", flex: 1 }}>{capa ? capa.plataforma : "Link"}</span>
+                {coach && <Trash2 size={15} color="#6F7076" style={{ cursor: "pointer", flexShrink: 0 }} onClick={(e) => { e.preventDefault(); e.stopPropagation(); onExcluir(n); }} />}
+              </div>
+              <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 17, color: "#FFFFFF", marginTop: 4, lineHeight: 1.2, wordBreak: "break-word" }}>{n.titulo || (capa ? `Ver no ${capa.plataforma}` : "Abrir link")}</div>
+              {n.texto && <div style={{ fontSize: 13, color: "#B9BABF", lineHeight: 1.45, marginTop: 6, display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{n.texto}</div>}
+              <div style={{ marginTop: "auto", paddingTop: 8, fontSize: 11.5, color: "#6F7076" }}>{dias <= 1 ? "Sai hoje ou amanhã" : `Sai em ${dias} dias`}</div>
+            </div>
+          </a>
+        );
+      })}
+      {!coach && (
+        <div style={{ marginTop: 22 }}>
+          <button onClick={onAtivarCoach} style={{ background: "none", border: "none", color: "#55565C", fontSize: 12, cursor: "pointer", padding: 0, display: "inline-flex", alignItems: "center", gap: 6 }}><Lock size={11} /> Treinador</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* ---------------------------- tela principal da pasta ---------------------------- */
 const ABAS_HYBRID = [
   { id: "aulas", label: "Aulas", icon: CalendarDays },
@@ -8105,6 +8285,7 @@ const ABAS_HYBRID = [
   { id: "prova", label: "Provas", icon: Timer }, // Workouts + simulados HYROX (sub prova)
   { id: "treino", label: "Específico", icon: Target },
   { id: "corrida", label: "Corrida", icon: Activity },
+  { id: "noticias", label: "Notícias", icon: Newspaper },
 ];
 
 function HybridCantil() {
@@ -8121,9 +8302,21 @@ function HybridCantil() {
   const [editorAberto, setEditorAberto] = useState(false);
   const [subProva, setSubProva] = useState("workouts");
   const [novaAula, setNovaAula] = useState(false);
+  const [noticias, setNoticias] = useState(null); // null = carregando · "erro" = falha · lista
+  const [novaNoticia, setNovaNoticia] = useState(false);
   const [salvando, setSalvando] = useState(false);
   const [toast, setToast] = useState("");
   const mostrarToast = (m) => { setToast(m); setTimeout(() => setToast(""), 2200); };
+
+  const carregarNoticias = useCallback(async (s) => {
+    const r = await hybridNoticiasListarDb(s.codigo);
+    setNoticias(r.erro ? "erro" : r.dados);
+  }, []);
+  useEffect(() => {
+    if (!sessao || aba !== "noticias") return;
+    carregarNoticias(sessao);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [aba, sessao && sessao.codigo]);
 
   const carregar = useCallback(async (s) => {
     const r = await hybridListarDb(s.codigo);
@@ -8204,6 +8397,23 @@ function HybridCantil() {
     for (const p of presencas) await hybridExcluirDb(sessao.codigo, p.id, sessao.atleta, coachSenha);
     setRegistros((prev) => prev.filter((x) => x.id !== aula.id && !(x.tipo === "checkin" && x.dados && x.dados.aulaId === aula.id)));
     mostrarToast("Aula apagada");
+  };
+  const salvarNoticia = async (n) => {
+    if (salvando) return;
+    setSalvando(true);
+    const nova = await hybridNoticiaSalvarDb(sessao.codigo, coachSenha, { ...n, autor: sessao.atleta });
+    setSalvando(false);
+    if (!nova) { mostrarToast("Não consegui publicar. Rode o hybrid_noticias.sql e confira a senha."); return; }
+    setNoticias((prev) => [nova, ...(Array.isArray(prev) ? prev : [])]);
+    setNovaNoticia(false);
+    mostrarToast("Notícia publicada");
+  };
+  const excluirNoticia = async (n) => {
+    if (!window.confirm(`Apagar esta notícia${n.titulo ? ` (“${n.titulo}”)` : ""}?`)) return;
+    const ok = await hybridNoticiaExcluirDb(sessao.codigo, coachSenha, n.id);
+    if (!ok) { mostrarToast("Não consegui apagar a notícia."); return; }
+    setNoticias((prev) => (Array.isArray(prev) ? prev.filter((x) => x.id !== n.id) : prev));
+    mostrarToast("Notícia apagada");
   };
   const salvarConfig = async (c) => {
     setSalvando(true);
@@ -8289,6 +8499,9 @@ function HybridCantil() {
               <AulasHybrid registros={registros} sessao={sessao} coach={!!coachSenha} ocupado={salvando}
                 onNova={() => setNovaAula(true)} onCheckin={alternarCheckin} onExcluirAula={excluirAula}
                 onAtualizar={async () => { await carregar(sessao); mostrarToast("Atualizado"); }} onAtivarCoach={ativarCoach} />
+            ) : aba === "noticias" ? (
+              <NoticiasHybrid noticias={noticias} coach={!!coachSenha} onNova={() => setNovaNoticia(true)} onExcluir={excluirNoticia}
+                onAtualizar={async () => { await carregarNoticias(sessao); mostrarToast("Atualizado"); }} onAtivarCoach={ativarCoach} />
             ) : aba === "graduacao" ? (
               <GraduacaoHybrid cfg={cfg} registros={registros} sessao={sessao} coach={!!coachSenha}
                 onTeste={(req, nivel) => setTesteAlvo({ req, nivel })} onEditar={() => setEditorAberto(true)}
@@ -8320,6 +8533,11 @@ function HybridCantil() {
           <AulaHybridForm salvando={salvando} onSalvar={salvarAulas} onCancelar={() => setNovaAula(false)} />
         </Sheet>
       )}
+      {novaNoticia && (
+        <Sheet title="Nova notícia" onClose={() => setNovaNoticia(false)}>
+          <NovaNoticiaForm salvando={salvando} onSalvar={salvarNoticia} onCancelar={() => setNovaNoticia(false)} />
+        </Sheet>
+      )}
       {testeAlvo && (
         <Sheet title="Registrar teste" onClose={() => setTesteAlvo(null)}>
           <TesteHybridForm alvo={testeAlvo} sessao={sessao} coach={!!coachSenha}
@@ -8340,9 +8558,9 @@ function HybridCantil() {
             const Icon = a.icon;
             const ativo = aba === a.id;
             return (
-              <button key={a.id} onClick={() => setAba(a.id)} style={{ flex: 1, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 3, color: ativo ? "#E4DE00" : "#8E8F96", padding: "6px 0" }}>
+              <button key={a.id} onClick={() => setAba(a.id)} style={{ flex: 1, minWidth: 0, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 3, color: ativo ? "#E4DE00" : "#8E8F96", padding: "6px 0" }}>
                 <Icon size={20} />
-                <span style={{ fontSize: 10.5, fontWeight: 600 }}>{a.label}</span>
+                <span style={{ fontSize: 10, fontWeight: 600 }}>{a.label}</span>
               </button>
             );
           })}
