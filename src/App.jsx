@@ -7522,8 +7522,9 @@ function RegistroHybridCard({ r, minha, onExcluir }) {
 /* =================================================================
    GRADUAÇÃO HYBRID · níveis (Básico, Intermediário, Avançado...) com requisitos por aptidão.
    Para subir de nível é preciso cumprir TODOS os requisitos do nível anterior.
-   Cada nível tem o seu prazo de renovação em dias (ex.: 30 ou 60) e, de preferência, os testes do nível
-   devem ser feitos dentro de uma janela (padrão 7 dias). Nível sem prazo próprio usa a validade geral (meses).
+   O nível só é conquistado quando TODOS os requisitos estão em dia ao mesmo tempo. Até lá, cada requisito vale
+   um prazo (do nível ou próprio). Depois de conquistado, a graduação vale N dias, contados de forma separada.
+   De preferência os testes do nível são feitos dentro de uma janela (padrão 7 dias). Sem prazo próprio usa a validade geral (meses).
 ================================================================= */
 const APTIDOES_HYBRID = ["Empurrar", "Puxar", "Resistência muscular", "Resistência cardiovascular", "Potência", "Core", "Condicionamento", "Força", "Agilidade", "Skill"];
 const CORES_NIVEL = ["#4CAF6D", "#4B9EEA", "#9B6BD9", "#FF8A3D", "#E4DE00", "#E6483F", "#F1EFE9", "#8E8F96"];
@@ -7584,32 +7585,60 @@ const corTextoSobre = (hex) => {
 };
 const dataMs = (iso) => new Date(`${iso}T12:00:00`).getTime();
 
-// Calcula níveis, requisitos e validade de um atleta
+// Calcula níveis, requisitos e validade de um atleta.
+// Regras:
+//  1) Enquanto o nível NÃO está completo, cada requisito vale um prazo próprio (padrão do nível, ou o do requisito): passou do prazo, tem de refazer.
+//  2) O nível só é CONQUISTADO quando todos os requisitos estão em dia ao mesmo tempo. A data da conquista é o dia em que isso aconteceu.
+//  3) Depois de conquistado, a graduação conta de forma separada: vale N dias a partir da conquista, sem depender do prazo de cada requisito.
 function calcularGraduacao(cfg, registros, atleta, agora = Date.now()) {
   const validadeGeralDias = (cfg.validadeMeses || 6) * 30.4375;
   const meus = registros.filter((r) => r.tipo === "teste" && normalizarTexto(r.atleta) === normalizarTexto(atleta));
   const niveis = cfg.niveis.map((n) => {
-    const renovaDias = Number(n.validadeDias) > 0 ? Number(n.validadeDias) : validadeGeralDias; // prazo próprio do nível
-    const validade = renovaDias * DIA_MS;
+    const gradDias = Number(n.validadeDias) > 0 ? Number(n.validadeDias) : validadeGeralDias; // quanto vale a graduação conquistada
+    const reqPadraoDias = Number(n.reqValidadeDias) > 0 ? Number(n.reqValidadeDias) : gradDias; // quanto vale cada requisito até completar o nível
     return {
-    ...n,
-    renovaDias: Math.round(renovaDias),
-    reqs: (n.reqs || []).map((rq) => {
-      const tent = meus.filter((t) => t.dados && t.dados.reqId === rq.id).sort((a, b) => b.data.localeCompare(a.data) || String(b.criadoEm).localeCompare(String(a.criadoEm)));
-      const oks = tent.filter((t) => cumpreRequisito(rq, t.dados));
-      const ult = oks[0];
-      const venceMs = ult ? dataMs(ult.data) + validade : null;
-      let melhor = null;
-      tent.forEach((t) => {
-        const v = t.dados && t.dados.valor;
-        if (typeof v !== "number") return;
-        if (melhor === null) melhor = t;
-        else if (rq.tipo === "tempo_max" ? v < melhor.dados.valor : v > melhor.dados.valor) melhor = t;
-      });
-      return { req: rq, tentativas: tent, cumprido: !!ult, vigente: !!ult && agora <= venceMs, dataOk: ult ? ult.data : null, venceMs, melhor: ult ? (rq.tipo === "feito" ? ult : melhor) : melhor };
-    }),
+      ...n,
+      renovaDias: Math.round(gradDias),
+      gradMs: gradDias * DIA_MS,
+      reqDiasPadrao: Math.round(reqPadraoDias),
+      reqs: (n.reqs || []).map((rq) => {
+        const reqDias = Number(rq.validadeDias) > 0 ? Number(rq.validadeDias) : reqPadraoDias;
+        const validadeMs = reqDias * DIA_MS;
+        const tent = meus.filter((t) => t.dados && t.dados.reqId === rq.id).sort((a, b) => b.data.localeCompare(a.data) || String(b.criadoEm).localeCompare(String(a.criadoEm)));
+        const oks = tent.filter((t) => cumpreRequisito(rq, t.dados));
+        const ult = oks[0];
+        const venceMs = ult ? dataMs(ult.data) + validadeMs : null;
+        let melhor = null;
+        tent.forEach((t) => {
+          const v = t.dados && t.dados.valor;
+          if (typeof v !== "number") return;
+          if (melhor === null) melhor = t;
+          else if (rq.tipo === "tempo_max" ? v < melhor.dados.valor : v > melhor.dados.valor) melhor = t;
+        });
+        return { req: rq, reqDias: Math.round(reqDias), validadeMs, tentativas: tent, oks, cumprido: !!ult, vigente: !!ult && agora <= venceMs, dataOk: ult ? ult.data : null, venceMs, melhor: ult ? (rq.tipo === "feito" ? ult : melhor) : melhor };
+      }),
     };
   });
+
+  // Conquista mais recente do nível: simula as datas dos testes em ordem e vê quando TODOS os requisitos estavam em dia ao mesmo tempo
+  const conquistaDe = (n) => {
+    if (!n.reqs.length || n.reqs.some((x) => !x.cumprido)) return null;
+    const datas = [...new Set(n.reqs.flatMap((x) => x.oks.map((t) => dataMs(t.data))))].sort((x, y) => x - y);
+    let atual = null;
+    datas.forEach((D) => {
+      if (atual && D <= atual.venceMs) return; // a graduação anterior ainda está valendo
+      const usados = [];
+      const ok = n.reqs.every((x) => {
+        const validos = x.oks.map((t) => dataMs(t.data)).filter((m) => m <= D && D <= m + x.validadeMs);
+        if (!validos.length) return false;
+        usados.push(Math.max(...validos));
+        return true;
+      });
+      if (ok) atual = { conquistaMs: D, venceMs: D + n.gradMs, spanDias: Math.round((D - Math.min(...usados)) / DIA_MS) };
+    });
+    return atual;
+  };
+
   let nivelHist = -1, nivelVig = -1, travaH = false, travaV = false;
   // nível sem requisitos antes de um nível com requisitos (ex.: "Iniciante") é ponto de partida: conta como concluído.
   // Nível sem requisitos no fim da escada = "em desenvolvimento": ninguém o alcança ainda.
@@ -7617,16 +7646,23 @@ function calcularGraduacao(cfg, registros, atleta, agora = Date.now()) {
   niveis.forEach((n, i) => {
     const tem = n.reqs.length > 0;
     const inicial = !tem && i < ultimoComReq;
-    n.completo = inicial || (tem && n.reqs.every((x) => x.cumprido));
-    n.completoVigente = inicial || (tem && n.reqs.every((x) => x.vigente));
-    n.cumpridosVig = n.reqs.filter((x) => x.vigente).length;
+    n.conquista = tem ? conquistaDe(n) : null;
+    n.venceMs = n.conquista ? n.conquista.venceMs : null;
+    n.completo = inicial || !!n.conquista;
+    n.completoVigente = inicial || (!!n.conquista && agora <= n.conquista.venceMs);
     n.cumpridos = n.reqs.filter((x) => x.cumprido).length;
-    // Janela de testes (preferência, não bloqueia): os requisitos vigentes do nível devem ter sido feitos em até N dias
+    n.cumpridosVig = tem && n.completoVigente ? n.reqs.length : n.reqs.filter((x) => x.vigente).length;
+    // Janela de testes (preferência, não bloqueia): os testes do nível devem ter sido feitos em até N dias
     const janela = n.janelaDias === undefined || n.janelaDias === null || n.janelaDias === "" ? 7 : Number(n.janelaDias) || 0;
     n.janelaEfetiva = janela;
-    const datasVig = n.reqs.filter((x) => x.vigente && x.dataOk).map((x) => dataMs(x.dataOk));
-    n.limiteJanelaMs = janela > 0 && datasVig.length ? Math.min(...datasVig) + janela * DIA_MS : null;
-    n.spanDias = datasVig.length > 1 ? Math.round((Math.max(...datasVig) - Math.min(...datasVig)) / DIA_MS) : 0;
+    if (tem && n.completoVigente && n.conquista) {
+      n.limiteJanelaMs = null;
+      n.spanDias = n.conquista.spanDias;
+    } else {
+      const datasVig = n.reqs.filter((x) => x.vigente && x.dataOk).map((x) => dataMs(x.dataOk));
+      n.limiteJanelaMs = janela > 0 && datasVig.length ? Math.min(...datasVig) + janela * DIA_MS : null;
+      n.spanDias = datasVig.length > 1 ? Math.round((Math.max(...datasVig) - Math.min(...datasVig)) / DIA_MS) : 0;
+    }
     n.foraJanela = janela > 0 && n.spanDias > janela;
     if (!travaH && n.completo) nivelHist = i; else travaH = true;
     if (!travaV && n.completoVigente) nivelVig = i; else travaV = true;
@@ -7634,7 +7670,7 @@ function calcularGraduacao(cfg, registros, atleta, agora = Date.now()) {
   niveis.forEach((n, i) => { n.liberado = i <= nivelHist + 1; });
   const retestePendente = nivelHist > nivelVig;
   let venceMs = null;
-  for (let i = 0; i <= nivelVig; i++) niveis[i].reqs.forEach((x) => { if (x.venceMs && (venceMs === null || x.venceMs < venceMs)) venceMs = x.venceMs; });
+  for (let i = 0; i <= nivelVig; i++) { const v = niveis[i].venceMs; if (v && (venceMs === null || v < venceMs)) venceMs = v; }
   return { niveis, nivelHist, nivelVig, retestePendente, venceMs, proximo: niveis[nivelVig + 1] || null };
 }
 
@@ -7727,6 +7763,7 @@ function TesteHybridForm({ alvo, sessao, coach, atletas, salvando, onSalvar, onC
       <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 22, color: "#FFFFFF" }}>{req.nome}</div>
       <div style={{ fontSize: 13.5, color: "#E4DE00", fontWeight: 700, marginTop: 4 }}>Meta: {fmtMetaReq(req)}</div>
       {req.detalhe && <div style={{ fontSize: 12.5, color: "#B9BABF", marginTop: 2 }}>{req.detalhe}</div>}
+      {req.workoutId && <div style={{ margin: "10px 0 0" }}><a href={buildShareUrl(req.workoutId)} target="_blank" rel="noopener noreferrer" style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13.5, fontWeight: 800, color: "#E4DE00", textDecoration: "none" }}><Dumbbell size={15} /> Ver o treino{req.workoutNome ? `: ${req.workoutNome}` : ""}{req.workoutCodigo ? ` · #${req.workoutCodigo}` : ""}</a></div>}
       {req.video ? <div style={{ margin: "10px 0 14px" }}><BotaoVideo url={req.video} /></div> : <div style={{ marginBottom: 14 }} />}
       {coach ? (
         <Field label="Atleta (você está no modo treinador)">
@@ -7759,8 +7796,37 @@ function TesteHybridForm({ alvo, sessao, coach, atletas, salvando, onSalvar, onC
 }
 
 /* ---------------------------- editor de níveis e requisitos (treinador) ---------------------------- */
+// Escolher um workout da lista (busca por nome, código, tag ou categoria) para ser um requisito da graduação
+function BuscaWorkoutSheet({ onEscolher, onFechar }) {
+  const [termo, setTermo] = useState("");
+  const [lista, setLista] = useState(null); // null = carregando
+  useEffect(() => {
+    let vivo = true;
+    const t = setTimeout(async () => {
+      const q = termo.trim().replace(/[,()]/g, " ");
+      const rows = q ? await searchWorkoutsDb(q) : (await fetchWorkoutsRecentes(30)).rows;
+      if (vivo) setLista(rows);
+    }, q0(termo));
+    return () => { vivo = false; clearTimeout(t); };
+  }, [termo]);
+  return (
+    <Sheet title="Buscar workout" onClose={onFechar}>
+      <TextInput value={termo} onChange={(e) => setTermo(e.target.value)} placeholder="Nome, código ou tag" autoFocus style={{ marginBottom: 12 }} />
+      {lista === null ? <Spinner /> : lista.length === 0 ? <EmptyState text="Nenhum workout encontrado." /> : lista.map((w) => (
+        <button key={w.id} type="button" onClick={() => onEscolher(w)} style={{ width: "100%", textAlign: "left", cursor: "pointer", background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 10, padding: "10px 12px", marginBottom: 8, display: "block" }}>
+          <div style={{ fontSize: 14.5, fontWeight: 700, color: "#F1EFE9" }}>{w.nome || "Sem nome"}</div>
+          <div style={{ fontSize: 12, color: "#8E8F96", marginTop: 3 }}>{w.codigo ? `#${w.codigo}` : ""}{w.data ? ` · ${String(w.data).slice(8, 10)}/${String(w.data).slice(5, 7)}/${String(w.data).slice(0, 4)}` : ""}{w.categoria ? ` · ${w.categoria}` : ""}</div>
+        </button>
+      ))}
+    </Sheet>
+  );
+}
+const q0 = (t) => (String(t || "").trim() ? 350 : 0);
+
 function EditorNiveisHybrid({ cfg, salvando, onSalvar, onCancelar }) {
   const [c, setC] = useState(() => JSON.parse(JSON.stringify(cfg)));
+  const [txtMeta, setTxtMeta] = useState({}); // o que a pessoa está digitando no tempo da meta (por requisito)
+  const [pickerReq, setPickerReq] = useState(null); // { nid, rid } enquanto escolhe um workout da lista
   const setNivel = (id, k, v) => setC({ ...c, niveis: c.niveis.map((n) => (n.id === id ? { ...n, [k]: v } : n)) });
   const mover = (i, d) => {
     const j = i + d;
@@ -7774,7 +7840,7 @@ function EditorNiveisHybrid({ cfg, salvando, onSalvar, onCancelar }) {
   const addNivel = () => setC({ ...c, niveis: [...c.niveis, { id: uid(), nome: "Novo nível", cor: CORES_NIVEL[c.niveis.length % CORES_NIVEL.length], reqs: [] }] });
   const rmNivel = (n) => { if (window.confirm(`Remover o nível "${n.nome}" e seus requisitos? (Os testes já registrados não são apagados.)`)) setC({ ...c, niveis: c.niveis.filter((x) => x.id !== n.id) }); };
   const salvar = () => {
-    const limpo = { ...c, niveis: c.niveis.map((n) => ({ ...n, nome: n.nome.trim() || "Nível", reqs: n.reqs.filter((r) => r.nome.trim()).map((r) => ({ ...r, nome: r.nome.trim(), aptidao: (r.aptidao || "").trim(), detalhe: (r.detalhe || "").trim(), video: normalizarLinkVideo(r.video) })) })) };
+    const limpo = { ...c, niveis: c.niveis.map((n) => ({ ...n, nome: n.nome.trim() || "Nível", reqs: n.reqs.filter((r) => r.nome.trim()).map((r) => ({ ...r, validadeDias: Number(r.validadeDias) > 0 ? Number(r.validadeDias) : null, nome: r.nome.trim(), aptidao: (r.aptidao || "").trim(), detalhe: (r.detalhe || "").trim(), video: normalizarLinkVideo(r.video) })) })) };
     onSalvar(limpo);
   };
   const sub = { fontSize: 11, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.1em", margin: "14px 0 6px" };
@@ -7797,11 +7863,17 @@ function EditorNiveisHybrid({ cfg, salvando, onSalvar, onCancelar }) {
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
             {CORES_NIVEL.map((cor) => <span key={cor} onClick={() => setNivel(n.id, "cor", cor)} style={{ width: 26, height: 26, borderRadius: 13, background: cor, cursor: "pointer", border: n.cor === cor ? "3px solid #FFFFFF" : "2px solid #34353B" }} />)}
           </div>
-          <div style={sub}>RENOVAÇÃO DESTE NÍVEL</div>
-          <div style={{ fontSize: 12, color: "#9A9BA2", lineHeight: 1.45, marginBottom: 8 }}>Depois de quantos dias os testes deste nível vencem e precisam ser refeitos.</div>
+          <div style={sub}>GRADUAÇÃO VALE POR</div>
+          <div style={{ fontSize: 12, color: "#9A9BA2", lineHeight: 1.45, marginBottom: 8 }}>Conta a partir do dia em que o aluno deixa TODOS os requisitos em dia ao mesmo tempo. É separado do prazo de cada requisito. Passou disso, precisa renovar.</div>
           <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10 }}>
             {[30, 60].map((d) => <button key={d} type="button" onClick={() => setNivel(n.id, "validadeDias", d)} style={chipHy(Number(n.validadeDias) === d)}>{d} dias</button>)}
             <TextInput inputMode="numeric" value={n.validadeDias ? String(n.validadeDias) : ""} onChange={(e) => setNivel(n.id, "validadeDias", Number(e.target.value.replace(/\D/g, "")) || null)} placeholder="Outro (dias)" style={{ flex: 1, minWidth: 0 }} />
+          </div>
+          <div style={sub}>CADA REQUISITO VALE POR</div>
+          <div style={{ fontSize: 12, color: "#9A9BA2", lineHeight: 1.45, marginBottom: 8 }}>Enquanto o nível não está completo, cada teste vale esse tempo. Passou do prazo, tem de refazer. Cada requisito pode ter um prazo próprio (campo dentro dele). Vazio = usa o prazo da graduação.</div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10 }}>
+            {[30, 60].map((d) => <button key={d} type="button" onClick={() => setNivel(n.id, "reqValidadeDias", d)} style={chipHy(Number(n.reqValidadeDias) === d)}>{d} dias</button>)}
+            <TextInput inputMode="numeric" value={n.reqValidadeDias ? String(n.reqValidadeDias) : ""} onChange={(e) => setNivel(n.id, "reqValidadeDias", Number(e.target.value.replace(/\D/g, "")) || null)} placeholder="Outro (dias)" style={{ flex: 1, minWidth: 0 }} />
           </div>
           <div style={{ fontSize: 12, color: "#9A9BA2", lineHeight: 1.45, marginBottom: 6 }}>Os testes do nível devem ser feitos em até quantos dias (de preferência). Deixe 0 para sem prazo. Não bloqueia: só avisa.</div>
           <TextInput inputMode="numeric" value={String(n.janelaDias === undefined || n.janelaDias === null ? 7 : n.janelaDias)} onChange={(e) => setNivel(n.id, "janelaDias", Number(e.target.value.replace(/\D/g, "")) || 0)} placeholder="Dias (padrão 7)" style={{ marginBottom: 4 }} />
@@ -7814,17 +7886,27 @@ function EditorNiveisHybrid({ cfg, salvando, onSalvar, onCancelar }) {
                 <Trash2 size={18} color="#E6483F" style={{ cursor: "pointer", alignSelf: "center" }} onClick={() => rmReq(n.id, r.id)} />
               </div>
               <TextInput value={r.nome} onChange={(e) => setReq(n.id, r.id, { nome: e.target.value })} placeholder="Exercício / teste (ex: Pull up)" style={{ marginBottom: 8 }} />
-              <Select value={r.tipo} onChange={(e) => setReq(n.id, r.id, { tipo: e.target.value, meta: null })} style={{ marginBottom: 8 }}>
+              <Select value={r.tipo} onChange={(e) => { setTxtMeta((t) => ({ ...t, [r.id]: "" })); setReq(n.id, r.id, { tipo: e.target.value, meta: null }); }} style={{ marginBottom: 8 }}>
                 {Object.entries(TIPOS_REQ).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
               </Select>
               {r.tipo === "reps_min" && <TextInput inputMode="numeric" value={r.meta == null ? "" : String(r.meta)} onChange={(e) => setReq(n.id, r.id, { meta: e.target.value.trim() === "" ? null : Number(e.target.value.replace(/\D/g, "")) })} placeholder="Repetições mínimas" style={{ marginBottom: 8 }} />}
-              {(r.tipo === "tempo_max" || r.tipo === "tempo_min") && <TempoInput value={r.meta == null ? "" : fmtTempo(r.meta)} onChange={(v) => setReq(n.id, r.id, { meta: v ? parseTempo(v) : null })} placeholder="Tempo da meta (digite só números)" style={{ marginBottom: 8 }} />}
+              {(r.tipo === "tempo_max" || r.tipo === "tempo_min") && <TempoInput value={txtMeta[r.id] ?? (r.meta == null ? "" : fmtTempo(r.meta))} onChange={(v) => { setTxtMeta((t) => ({ ...t, [r.id]: v })); setReq(n.id, r.id, { meta: v ? parseTempo(v) : null }); }} placeholder="Tempo da meta (digite só números)" style={{ marginBottom: 8 }} />}
               {r.tipo === "tempo_max" && (
                 <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: "#B9BABF", marginBottom: 8, cursor: "pointer" }}>
                   <input type="checkbox" checked={!!r.estrito} onChange={(e) => setReq(n.id, r.id, { estrito: e.target.checked })} /> "Sub": precisa ser abaixo do tempo (não igual)
                 </label>
               )}
               <TextInput value={r.detalhe || ""} onChange={(e) => setReq(n.id, r.id, { detalhe: e.target.value })} placeholder="Detalhe / padrão (ex: Strict, 200 reps)" />
+              <TextInput inputMode="numeric" value={r.validadeDias ? String(r.validadeDias) : ""} onChange={(e) => setReq(n.id, r.id, { validadeDias: Number(e.target.value.replace(/\D/g, "")) || null })} placeholder={`Prazo deste requisito em dias (vazio = ${n.reqValidadeDias || n.validadeDias || "padrão"})`} style={{ marginTop: 8 }} />
+              {r.workoutId ? (
+                <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 8, background: "#1C1D20", border: "1px solid #3A3B40", borderRadius: 10, padding: "8px 10px" }}>
+                  <Dumbbell size={16} color="#E4DE00" style={{ flexShrink: 0 }} />
+                  <div style={{ flex: 1, minWidth: 0, fontSize: 13, color: "#F1EFE9", fontWeight: 700 }}>{r.workoutNome || "Workout"}{r.workoutCodigo ? <span style={{ color: "#8E8F96", fontWeight: 600 }}> · #{r.workoutCodigo}</span> : null}</div>
+                  <X size={18} color="#9A9A94" style={{ cursor: "pointer", flexShrink: 0 }} onClick={() => setReq(n.id, r.id, { workoutId: null, workoutNome: null, workoutCodigo: null })} />
+                </div>
+              ) : (
+                <GhostButton onClick={() => setPickerReq({ nid: n.id, rid: r.id })} style={{ width: "100%", marginTop: 8 }}><Search size={14} /> Usar um workout da minha lista</GhostButton>
+              )}
               <TextInput value={r.video || ""} onChange={(e) => setReq(n.id, r.id, { video: e.target.value })} placeholder="Link do vídeo de execução (YouTube ou Instagram)" style={{ marginTop: 8 }} />
               {r.video && !infoVideo(r.video) && <div style={{ fontSize: 11.5, color: "#FF8A3D", marginTop: 4 }}>Esse link não parece válido. Cole o endereço completo do vídeo.</div>}
             </div>
@@ -7835,6 +7917,16 @@ function EditorNiveisHybrid({ cfg, salvando, onSalvar, onCancelar }) {
       <datalist id="gr-apt">{APTIDOES_HYBRID.map((a) => <option key={a} value={a} />)}</datalist>
       <GhostButton onClick={addNivel} style={{ width: "100%", marginTop: 14 }}><Plus size={15} /> Novo nível (Elite, Iniciante...)</GhostButton>
       <PrimaryButton onClick={salvar} disabled={salvando} style={{ width: "100%", marginTop: 12 }}><Save size={16} /> {salvando ? "Salvando..." : "Salvar graduação"}</PrimaryButton>
+      {pickerReq && (
+        <BuscaWorkoutSheet
+          onFechar={() => setPickerReq(null)}
+          onEscolher={(w) => {
+            const alvo = c.niveis.find((x) => x.id === pickerReq.nid)?.reqs.find((x) => x.id === pickerReq.rid);
+            setReq(pickerReq.nid, pickerReq.rid, { workoutId: w.id, workoutNome: w.nome, workoutCodigo: w.codigo, ...(alvo && !String(alvo.nome || "").trim() ? { nome: w.nome } : {}) });
+            setPickerReq(null);
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -7864,7 +7956,7 @@ function GraduacaoHybrid({ cfg, registros, sessao, coach, onTeste, onEditar, onA
           {alvo && alvo.reqs.length > 0 ? (<>Próximo: <b style={{ color: "#F1EFE9" }}>{alvo.nome}</b> · {alvo.cumpridosVig}/{alvo.reqs.length}</>) : alvo ? (<>{alvo.nome} em desenvolvimento</>) : (<>Topo da graduação 🏆</>)}
         </div>
         {g.retestePendente && <div style={{ marginTop: 8, fontSize: 13, color: "#FFB27A", lineHeight: 1.5 }}>⏳ Reteste pendente: refaça os requisitos marcados em laranja.</div>}
-        {g.venceMs && !g.retestePendente && <div style={{ marginTop: 6, ...mudo }}>Reteste até {fmtData(g.venceMs)} · {diasAte(g.venceMs)} dias</div>}
+        {g.venceMs && !g.retestePendente && <div style={{ marginTop: 6, ...mudo }}>Graduação vale até {fmtData(g.venceMs)} · {diasAte(g.venceMs)} dias</div>}
       </div>
 
       {/* níveis e requisitos */}
@@ -7886,7 +7978,14 @@ function GraduacaoHybrid({ cfg, registros, sessao, coach, onTeste, onEditar, onA
               <div style={{ paddingBottom: 8 }}>
                 {n.reqs.length > 0 && (
                   <div style={{ ...mudo, padding: "0 0 10px", lineHeight: 1.5 }}>
-                    Renova a cada <b style={{ color: "#F1EFE9" }}>{n.renovaDias} dias</b>{n.janelaEfetiva > 0 ? <> · testes em até <b style={{ color: "#F1EFE9" }}>{n.janelaEfetiva} dias</b></> : null}
+                    {n.completoVigente ? (
+                      <div style={{ color: "#7FD69A" }}>Graduação conquistada em {fmtData(n.conquista.conquistaMs)} · vale até {fmtData(n.venceMs)} ({Math.max(0, diasAte(n.venceMs))} dias)</div>
+                    ) : n.conquista ? (
+                      <div style={{ color: "#FFB27A" }}>Esta graduação venceu em {fmtData(n.venceMs)}. Deixe todos os requisitos em dia de novo para renovar.</div>
+                    ) : (
+                      <div>Só conta quando <b style={{ color: "#F1EFE9" }}>todos</b> os requisitos estiverem em dia ao mesmo tempo. Até lá, cada um vale {n.reqDiasPadrao} dias.</div>
+                    )}
+                    <div style={{ marginTop: 2 }}>Depois de completa, vale <b style={{ color: "#F1EFE9" }}>{n.renovaDias} dias</b>{n.janelaEfetiva > 0 ? <> · testes em até <b style={{ color: "#F1EFE9" }}>{n.janelaEfetiva} dias</b></> : null}</div>
                     {n.janelaEfetiva > 0 && n.limiteJanelaMs && !n.completoVigente && n.cumpridosVig > 0 && (
                       n.limiteJanelaMs >= Date.now()
                         ? <div style={{ color: "#E4DE00", marginTop: 2 }}>Termine até {fmtData(n.limiteJanelaMs)} para fechar dentro do prazo.</div>
@@ -7898,7 +7997,7 @@ function GraduacaoHybrid({ cfg, registros, sessao, coach, onTeste, onEditar, onA
                 {n.reqs.length === 0 && <div style={{ ...mudo, padding: "0 0 10px" }}>O treinador ainda vai definir os requisitos deste nível.</div>}
                 {n.reqs.map((x) => {
                   const rq = x.req;
-                  const estado = x.vigente ? "ok" : x.cumprido ? "vencido" : "pendente";
+                  const estado = n.completoVigente && n.reqs.length ? "ok" : x.vigente ? "ok" : x.cumprido ? "vencido" : "pendente";
                   const cor = estado === "ok" ? "#4CAF6D" : estado === "vencido" ? "#FF8A3D" : "#4A4B52";
                   const tAberta = !!tentAbertas[rq.id];
                   const podeTestar = n.liberado || coach;
@@ -7911,10 +8010,11 @@ function GraduacaoHybrid({ cfg, registros, sessao, coach, onTeste, onEditar, onA
                           <div style={{ ...mudo, marginTop: 2, lineHeight: 1.45 }}>{rq.aptidao ? `${rq.aptidao} · ` : ""}{fmtMetaReq(rq)}{rq.detalhe ? ` · ${rq.detalhe}` : ""}</div>
                           {x.melhor && <div style={{ fontSize: 12.5, color: estado === "vencido" ? "#FF8A3D" : "#7FB892", marginTop: 4 }}>
                             {fmtResultadoReq(rq, x.melhor.dados)} · {dataCurtaHy(x.melhor.data)}{x.melhor.dados && x.melhor.dados.por === "coach" ? " · treinador" : ""}
-                            {estado === "ok" && x.venceMs ? ` · vale até ${fmtData(x.venceMs)}` : ""}{estado === "vencido" ? " · vencido" : ""}
+                            {estado === "ok" && x.venceMs && !n.completoVigente ? ` · vale até ${fmtData(x.venceMs)}` : ""}{estado === "vencido" ? " · vencido" : ""}
                           </div>}
-                          {(rq.video || x.tentativas.length > 0) && (
+                          {(rq.video || rq.workoutId || x.tentativas.length > 0) && (
                             <div style={{ display: "flex", alignItems: "center", gap: 14, marginTop: 6, flexWrap: "wrap" }}>
+                              {rq.workoutId && <a href={buildShareUrl(rq.workoutId)} target="_blank" rel="noopener noreferrer" style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12.5, fontWeight: 700, color: "#E4DE00", textDecoration: "none" }}><Dumbbell size={13} /> Ver o treino{rq.workoutCodigo ? ` #${rq.workoutCodigo}` : ""}</a>}
                               {rq.video && <BotaoVideo url={rq.video} discreto />}
                               {x.tentativas.length > 0 && <button onClick={() => setTentAbertas({ ...tentAbertas, [rq.id]: !tAberta })} style={{ background: "none", border: "none", padding: 0, color: "#6F7076", fontSize: 12.5, fontWeight: 600, cursor: "pointer" }}>{tAberta ? "Ocultar tentativas" : `Tentativas (${x.tentativas.length})`}</button>}
                             </div>
