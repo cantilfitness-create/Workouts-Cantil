@@ -6654,7 +6654,7 @@ function ViewOnlyWorkout({ id, legendas }) {
 
 const NOME_PASTA_HYBRID = "HYBRID CANTIL";
 const DESCRICAO_PASTA_HYBRID =
-  "Resultados individuais e por equipe, tempo de cada prova, treinos específicos, métricas de corrida e simulados de HYROX";
+  "Score individual e por equipe, tempo de cada prova, treinos específicos, métricas de corrida e simulados de HYROX";
 const CHAVE_HYBRID_SESSAO = "cantil_hybrid_sessao";
 const EQUIPE_PADRAO_HYBRID = "CANTIL";
 const TIPOS_CORRIDA = ["Rodagem", "Tiro / Intervalado", "Longão", "Teste / Prova", "Recuperação"];
@@ -7522,7 +7522,8 @@ function RegistroHybridCard({ r, minha, onExcluir }) {
 /* =================================================================
    GRADUAÇÃO HYBRID · níveis (Básico, Intermediário, Avançado...) com requisitos por aptidão.
    Para subir de nível é preciso cumprir TODOS os requisitos do nível anterior.
-   Testes valem por 6 meses (validade configurável): depois é hora de refazer.
+   Cada nível tem o seu prazo de renovação em dias (ex.: 30 ou 60) e, de preferência, os testes do nível
+   devem ser feitos dentro de uma janela (padrão 7 dias). Nível sem prazo próprio usa a validade geral (meses).
 ================================================================= */
 const APTIDOES_HYBRID = ["Empurrar", "Puxar", "Resistência muscular", "Resistência cardiovascular", "Potência", "Core", "Condicionamento", "Força", "Agilidade", "Skill"];
 const CORES_NIVEL = ["#4CAF6D", "#4B9EEA", "#9B6BD9", "#FF8A3D", "#E4DE00", "#E6483F", "#F1EFE9", "#8E8F96"];
@@ -7585,10 +7586,14 @@ const dataMs = (iso) => new Date(`${iso}T12:00:00`).getTime();
 
 // Calcula níveis, requisitos e validade de um atleta
 function calcularGraduacao(cfg, registros, atleta, agora = Date.now()) {
-  const validade = (cfg.validadeMeses || 6) * 30.4375 * DIA_MS;
+  const validadeGeralDias = (cfg.validadeMeses || 6) * 30.4375;
   const meus = registros.filter((r) => r.tipo === "teste" && normalizarTexto(r.atleta) === normalizarTexto(atleta));
-  const niveis = cfg.niveis.map((n) => ({
+  const niveis = cfg.niveis.map((n) => {
+    const renovaDias = Number(n.validadeDias) > 0 ? Number(n.validadeDias) : validadeGeralDias; // prazo próprio do nível
+    const validade = renovaDias * DIA_MS;
+    return {
     ...n,
+    renovaDias: Math.round(renovaDias),
     reqs: (n.reqs || []).map((rq) => {
       const tent = meus.filter((t) => t.dados && t.dados.reqId === rq.id).sort((a, b) => b.data.localeCompare(a.data) || String(b.criadoEm).localeCompare(String(a.criadoEm)));
       const oks = tent.filter((t) => cumpreRequisito(rq, t.dados));
@@ -7603,7 +7608,8 @@ function calcularGraduacao(cfg, registros, atleta, agora = Date.now()) {
       });
       return { req: rq, tentativas: tent, cumprido: !!ult, vigente: !!ult && agora <= venceMs, dataOk: ult ? ult.data : null, venceMs, melhor: ult ? (rq.tipo === "feito" ? ult : melhor) : melhor };
     }),
-  }));
+    };
+  });
   let nivelHist = -1, nivelVig = -1, travaH = false, travaV = false;
   // nível sem requisitos antes de um nível com requisitos (ex.: "Iniciante") é ponto de partida: conta como concluído.
   // Nível sem requisitos no fim da escada = "em desenvolvimento": ninguém o alcança ainda.
@@ -7615,6 +7621,13 @@ function calcularGraduacao(cfg, registros, atleta, agora = Date.now()) {
     n.completoVigente = inicial || (tem && n.reqs.every((x) => x.vigente));
     n.cumpridosVig = n.reqs.filter((x) => x.vigente).length;
     n.cumpridos = n.reqs.filter((x) => x.cumprido).length;
+    // Janela de testes (preferência, não bloqueia): os requisitos vigentes do nível devem ter sido feitos em até N dias
+    const janela = n.janelaDias === undefined || n.janelaDias === null || n.janelaDias === "" ? 7 : Number(n.janelaDias) || 0;
+    n.janelaEfetiva = janela;
+    const datasVig = n.reqs.filter((x) => x.vigente && x.dataOk).map((x) => dataMs(x.dataOk));
+    n.limiteJanelaMs = janela > 0 && datasVig.length ? Math.min(...datasVig) + janela * DIA_MS : null;
+    n.spanDias = datasVig.length > 1 ? Math.round((Math.max(...datasVig) - Math.min(...datasVig)) / DIA_MS) : 0;
+    n.foraJanela = janela > 0 && n.spanDias > janela;
     if (!travaH && n.completo) nivelHist = i; else travaH = true;
     if (!travaV && n.completoVigente) nivelVig = i; else travaV = true;
   });
@@ -7770,7 +7783,7 @@ function EditorNiveisHybrid({ cfg, salvando, onSalvar, onCancelar }) {
       <div style={{ fontSize: 12.5, color: "#B9BABF", lineHeight: 1.55, marginBottom: 12 }}>
         A ordem de cima para baixo é a ordem da graduação: o aluno só libera um nível depois de cumprir <b>todos</b> os requisitos do anterior. Use ↑ ↓ para encaixar novos níveis (Elite acima, Iniciante abaixo...).
       </div>
-      <Field label="Validade dos testes (meses) — depois disso é hora de refazer">
+      <Field label="Validade padrão (meses) — usada nos níveis que não têm prazo próprio">
         <TextInput inputMode="numeric" value={String(c.validadeMeses ?? 6)} onChange={(e) => setC({ ...c, validadeMeses: Math.max(1, Number(e.target.value.replace(/\D/g, "")) || 1) })} />
       </Field>
       {c.niveis.map((n, i) => (
@@ -7784,6 +7797,14 @@ function EditorNiveisHybrid({ cfg, salvando, onSalvar, onCancelar }) {
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 4 }}>
             {CORES_NIVEL.map((cor) => <span key={cor} onClick={() => setNivel(n.id, "cor", cor)} style={{ width: 26, height: 26, borderRadius: 13, background: cor, cursor: "pointer", border: n.cor === cor ? "3px solid #FFFFFF" : "2px solid #34353B" }} />)}
           </div>
+          <div style={sub}>RENOVAÇÃO DESTE NÍVEL</div>
+          <div style={{ fontSize: 12, color: "#9A9BA2", lineHeight: 1.45, marginBottom: 8 }}>Depois de quantos dias os testes deste nível vencem e precisam ser refeitos.</div>
+          <div style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 10 }}>
+            {[30, 60].map((d) => <button key={d} type="button" onClick={() => setNivel(n.id, "validadeDias", d)} style={chipHy(Number(n.validadeDias) === d)}>{d} dias</button>)}
+            <TextInput inputMode="numeric" value={n.validadeDias ? String(n.validadeDias) : ""} onChange={(e) => setNivel(n.id, "validadeDias", Number(e.target.value.replace(/\D/g, "")) || null)} placeholder="Outro (dias)" style={{ flex: 1, minWidth: 0 }} />
+          </div>
+          <div style={{ fontSize: 12, color: "#9A9BA2", lineHeight: 1.45, marginBottom: 6 }}>Os testes do nível devem ser feitos em até quantos dias (de preferência). Deixe 0 para sem prazo. Não bloqueia: só avisa.</div>
+          <TextInput inputMode="numeric" value={String(n.janelaDias === undefined || n.janelaDias === null ? 7 : n.janelaDias)} onChange={(e) => setNivel(n.id, "janelaDias", Number(e.target.value.replace(/\D/g, "")) || 0)} placeholder="Dias (padrão 7)" style={{ marginBottom: 4 }} />
           <div style={sub}>REQUISITOS ({n.reqs.length})</div>
           {n.reqs.length === 0 && <div style={{ fontSize: 12.5, color: "#8E8F96", marginBottom: 8 }}>Sem requisitos ainda: o nível aparece como "em desenvolvimento".</div>}
           {n.reqs.map((r) => (
@@ -7863,6 +7884,17 @@ function GraduacaoHybrid({ cfg, registros, sessao, coach, onTeste, onEditar, onA
             </button>
             {aberto && (
               <div style={{ paddingBottom: 8 }}>
+                {n.reqs.length > 0 && (
+                  <div style={{ ...mudo, padding: "0 0 10px", lineHeight: 1.5 }}>
+                    Renova a cada <b style={{ color: "#F1EFE9" }}>{n.renovaDias} dias</b>{n.janelaEfetiva > 0 ? <> · testes em até <b style={{ color: "#F1EFE9" }}>{n.janelaEfetiva} dias</b></> : null}
+                    {n.janelaEfetiva > 0 && n.limiteJanelaMs && !n.completoVigente && n.cumpridosVig > 0 && (
+                      n.limiteJanelaMs >= Date.now()
+                        ? <div style={{ color: "#E4DE00", marginTop: 2 }}>Termine até {fmtData(n.limiteJanelaMs)} para fechar dentro do prazo.</div>
+                        : <div style={{ color: "#FFB27A", marginTop: 2 }}>O prazo de {n.janelaEfetiva} dias já passou: os testes ainda contam.</div>
+                    )}
+                    {n.foraJanela && n.completoVigente && <div style={{ color: "#FFB27A", marginTop: 2 }}>Feito com {n.spanDias} dias entre o primeiro e o último teste (o ideal é {n.janelaEfetiva}). Conta mesmo assim.</div>}
+                  </div>
+                )}
                 {n.reqs.length === 0 && <div style={{ ...mudo, padding: "0 0 10px" }}>O treinador ainda vai definir os requisitos deste nível.</div>}
                 {n.reqs.map((x) => {
                   const rq = x.req;
@@ -8125,7 +8157,7 @@ function AcessoHybrid({ onEntrar, erro, entrando, inicial }) {
       <div style={{ textAlign: "center", marginBottom: 26 }}>
         <div style={{ width: 54, height: 54, borderRadius: 12, background: "#E4DE00", display: "inline-flex", alignItems: "center", justifyContent: "center" }}><Trophy size={28} color="#0A0A0A" /></div>
         <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 30, color: "#FFFFFF", letterSpacing: "0.04em", marginTop: 12, lineHeight: 1 }}>{NOME_PASTA_HYBRID}</div>
-        <div style={{ fontSize: 12, color: "#9A9A94", marginTop: 8, lineHeight: 1.5 }}>Resultados, provas, treinos específicos, corrida e simulados de HYROX da equipe.</div>
+        <div style={{ fontSize: 12, color: "#9A9A94", marginTop: 8, lineHeight: 1.5 }}>Score, provas, treinos específicos, corrida e simulados de HYROX da equipe.</div>
       </div>
       <Field label="Código de acesso"><TextInput type="password" value={codigo} onChange={(e) => setCodigo(e.target.value)} placeholder="Código da equipe" onKeyDown={(e) => e.key === "Enter" && enviar()} /></Field>
       <Field label="Seu nome"><TextInput value={atleta} onChange={(e) => setAtleta(e.target.value)} placeholder="Nome e sobrenome" /></Field>
@@ -8281,7 +8313,7 @@ function NoticiasHybrid({ noticias, coach, onNova, onExcluir, onAtualizar, onAti
 const ABAS_HYBRID = [
   { id: "aulas", label: "Aulas", icon: CalendarDays },
   { id: "graduacao", label: "Graduação", icon: Trophy },
-  { id: "resultados", label: "Resultados", icon: BarChart3 },
+  { id: "resultados", label: "Score", icon: BarChart3 },
   { id: "prova", label: "Provas", icon: Timer }, // Workouts + simulados HYROX (sub prova)
   { id: "treino", label: "Específico", icon: Target },
   { id: "corrida", label: "Corrida", icon: Activity },
@@ -8558,9 +8590,9 @@ function HybridCantil() {
             const Icon = a.icon;
             const ativo = aba === a.id;
             return (
-              <button key={a.id} onClick={() => setAba(a.id)} style={{ flex: 1, minWidth: 0, background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 3, color: ativo ? "#E4DE00" : "#8E8F96", padding: "6px 0" }}>
+              <button key={a.id} onClick={() => setAba(a.id)} style={{ flex: "1 1 0", minWidth: 0, overflow: "hidden", background: "none", border: "none", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: 3, color: ativo ? "#E4DE00" : "#8E8F96", padding: "6px 0" }}>
                 <Icon size={20} />
-                <span style={{ fontSize: 10, fontWeight: 600 }}>{a.label}</span>
+                <span style={{ fontSize: ABAS_HYBRID.length > 6 ? 9.5 : 10.5, fontWeight: 600, whiteSpace: "nowrap" }}>{a.label}</span>
               </button>
             );
           })}
