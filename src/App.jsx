@@ -2601,10 +2601,16 @@ function WorkoutForm({ inicial, onSalvar, onCancelar, legendas = {}, salvando, p
       </div>
 
       {form.blocos.map((b, i) => (
-        <div key={b.id} style={{ background: "#1C1D20", border: `1px solid ${corDoNivel(b.nivel)}55`, borderRadius: 10, padding: 12, marginBottom: 12 }}>
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-            <span style={{ fontSize: 12, fontWeight: 700, color: "#9A9A94" }}>WORKOUT {i + 1}</span>
-            {form.blocos.length > 1 && <Trash2 size={14} color="#8E8F96" style={{ cursor: "pointer" }} onClick={() => removerBloco(b.id)} />}
+        <div key={b.id} style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderLeft: `4px solid ${corDoNivel(b.nivel)}`, borderRadius: 12, padding: 14, marginBottom: 22 }}>
+          {/* cabeçalho que acompanha a rolagem: mostra sempre qual workout está sendo preenchido */}
+          <div style={{ position: "sticky", top: 56, zIndex: 1, margin: "-14px -14px 14px -14px", padding: "10px 14px", background: "#232428", borderBottom: `2px solid ${corDoNivel(b.nivel)}`, borderRadius: "8px 8px 0 0", display: "flex", alignItems: "center", gap: 10 }}>
+            <span style={{ width: 30, height: 30, borderRadius: 9, background: corDoNivel(b.nivel), color: b.nivel === "Preto" ? "#F1EFE9" : "#0A0A0A", fontFamily: "'Outfit', sans-serif", fontSize: 17, display: "inline-flex", alignItems: "center", justifyContent: "center", flexShrink: 0 }}>{i + 1}</span>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div style={{ fontSize: 10, fontWeight: 800, letterSpacing: "0.12em", color: "#8E8F96" }}>WORKOUT {i + 1} DE {form.blocos.length}</div>
+              <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 15, color: b.titulo ? "#FFFFFF" : "#6F7076", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis", marginTop: 1 }}>{b.titulo || "Sem título"}</div>
+            </div>
+            {b.formato && <span style={{ fontSize: 11, fontWeight: 700, color: "#B9BABF", background: "#1C1D20", border: "1px solid #3A3B40", borderRadius: 6, padding: "3px 8px", flexShrink: 0 }}>{b.formato}{b.timeCap ? ` · ${b.timeCap}` : ""}</span>}
+            {form.blocos.length > 1 && <Trash2 size={16} color="#8E8F96" style={{ cursor: "pointer", flexShrink: 0 }} onClick={() => removerBloco(b.id)} />}
           </div>
           <Field label="Título (opcional)">
             <TextInput value={b.titulo} onChange={(e) => atualizarBloco(b.id, "titulo", e.target.value)} placeholder='Ex: "Metcon do dia"' />
@@ -2781,16 +2787,16 @@ function SeloProtocolo({ protocolo }) {
   if (!protocolo) return null;
   const conteudo = (
     <>
-      {protocolo.icone && <IconeProtocolo id={protocolo.icone} size={18} />}
+      {protocolo.icone && <IconeProtocolo id={protocolo.icone} size={12} />}
       {protocolo.titulo || "Protocolo"}
     </>
   );
-  const base = { display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11.5, fontWeight: 700, color: "#E4DE00" };
+  const base = { display: "inline-flex", alignItems: "center", gap: 4, fontSize: 9.5, fontWeight: 700, letterSpacing: "0.07em", textTransform: "uppercase", color: "rgba(228,222,0,0.78)" };
   if (!abrir) return <span style={base}>{conteudo}</span>;
   return (
     <button
       onClick={(e) => { e.stopPropagation(); abrir(protocolo); }}
-      style={{ ...base, background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", textUnderlineOffset: 3 }}
+      style={{ ...base, background: "none", border: "none", padding: 0, cursor: "pointer", textDecoration: "underline", textDecorationStyle: "dotted", textUnderlineOffset: 3 }}
     >
       {conteudo}
     </button>
@@ -3016,45 +3022,56 @@ const dataBonita = (d) => (/^\d{4}-\d{2}-\d{2}/.test(String(d || "")) ? `${d.sli
 
 function WorkoutCard({ w, onEditar, onExcluir, onCompartilhar, onDuplicar, onExecutarHoje, onDesfazerExecucao, onFavoritar, onInserirResultado, onEditarResultado, onExcluirResultado, onCompartilharResultados, execucoes = [], expandido, onToggle, legendas, destaque, senha, protocolo }) {
   const tags = (w.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
-  const corPrim = w.blocos && w.blocos[0] && w.blocos[0].nivel ? corDoNivel(w.blocos[0].nivel) : "#3A3B40";
+  const coresBlocos = (w.blocos || []).map((b) => (b.nivel ? corDoNivel(b.nivel) : "#3A3B40"));
+  const rotuloBloco = (b) => { const t = String(b.titulo || "").trim() || String(b.formato || "").trim(); return t.length > 22 ? `${t.slice(0, 21)}…` : t; };
   return (
     <div style={{
-      background: "#1F2024",
-      border: destaque ? "1px solid rgba(228,222,0,0.4)" : "1px solid #2E2F35",
-      borderLeft: `4px solid ${corPrim}`,
-      borderRadius: 14, marginBottom: 12, overflow: "hidden", boxShadow: "0 2px 10px rgba(0,0,0,0.25)",
+      position: "relative",
+      background: "#1A1B1E",
+      border: destaque ? "1px solid rgba(228,222,0,0.35)" : "1px solid #26272B",
+      borderRadius: 14, marginBottom: 10, overflow: "hidden",
     }}>
+      {/* trilho colorido: um trecho por workout do treino */}
+      <div style={{ position: "absolute", left: 0, top: 0, bottom: 0, width: 4, display: "flex", flexDirection: "column" }}>
+        {(coresBlocos.length ? coresBlocos : ["#3A3B40"]).map((c, i) => <div key={i} style={{ flex: 1, background: c }} />)}
+      </div>
       {destaque && (
         <div style={{
-          background: "rgba(228,222,0,0.09)", color: "#E4DE00", fontWeight: 700, fontSize: 10.5,
-          letterSpacing: "0.1em", textTransform: "uppercase", padding: "5px 16px",
-          display: "flex", alignItems: "center", gap: 5, borderBottom: "1px solid rgba(228,222,0,0.15)",
+          background: "rgba(228,222,0,0.07)", color: "#E4DE00", fontWeight: 700, fontSize: 10,
+          letterSpacing: "0.12em", textTransform: "uppercase", padding: "5px 18px 5px 20px",
+          display: "flex", alignItems: "center", gap: 5, borderBottom: "1px solid rgba(228,222,0,0.12)",
         }}>
-          <Star size={11} fill="#E4DE00" color="#E4DE00" /> Destaque
+          <Star size={10} fill="#E4DE00" color="#E4DE00" /> Destaque
         </div>
       )}
-      <div style={{ padding: "16px 16px", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }} onClick={onToggle}>
-        <div style={{ minWidth: 0 }}>
-          <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 17, lineHeight: 1.25, color: "#FFFFFF" }}>{tituloLegivel(w.nome) || "Treino sem nome"}</div>
-          <div style={{ fontSize: 13, color: "#A9AAB1", marginTop: 6, display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+      <div style={{ padding: "14px 14px 14px 20px", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }} onClick={onToggle}>
+        <div style={{ minWidth: 0, flex: 1 }}>
+          <div style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 11.5, color: "#8E8F96", letterSpacing: "0.03em" }}>
             <span>{dataBonita(w.data)}</span>
-            {w.codigo && <Badge>#{w.codigo}</Badge>}
-            <SeloProtocolo protocolo={protocolo} />
-            <span style={{ display: "inline-flex", gap: 5, alignItems: "center" }}>
-              {w.blocos.map((b) => <PontoNivel key={b.id} nome={b.nivel} cor={corDoNivel(b.nivel)} />)}
-            </span>
+            {w.codigo && <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: "#6F7076" }}>#{w.codigo}</span>}
           </div>
-          {tags.length > 0 && <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>{tags.map((t) => <Badge key={t}>{t}</Badge>)}</div>}
+          <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 18, lineHeight: 1.2, color: "#FFFFFF", marginTop: 5, wordBreak: "break-word" }}>{tituloLegivel(w.nome) || "Treino sem nome"}</div>
+          {((w.blocos || []).some((b) => b.nivel) || protocolo) && (
+            <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 12px", marginTop: 9 }}>
+              {(w.blocos || []).map((b) => b.nivel ? (
+                <span key={b.id} style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 11.5, color: "#A9AAB1" }}>
+                  <PontoNivel nome={b.nivel} cor={corDoNivel(b.nivel)} size={8} />{rotuloBloco(b)}
+                </span>
+              ) : null)}
+              <SeloProtocolo protocolo={protocolo} />
+            </div>
+          )}
+          {tags.length > 0 && <div style={{ marginTop: 8, fontSize: 11, color: "#6F7076", lineHeight: 1.5 }}>{tags.map((t) => `#${t.replace(/^#/, "")}`).join("   ")}</div>}
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 8, flexShrink: 0 }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 6, flexShrink: 0 }}>
           <button
             onClick={(e) => { e.stopPropagation(); onFavoritar(w); }}
             title={w.favorito ? "Tirar dos favoritos" : "Favoritar"}
             style={{ background: "none", border: "none", padding: 4, cursor: "pointer", display: "flex" }}
           >
-            <Star size={19} color={w.favorito ? "#E4DE00" : "#5f6066"} fill={w.favorito ? "#E4DE00" : "none"} />
+            <Star size={18} color={w.favorito ? "#E4DE00" : "#55565C"} fill={w.favorito ? "#E4DE00" : "none"} />
           </button>
-          {expandido ? <ChevronDown size={18} color="#8E8F96" /> : <ChevronRight size={18} color="#8E8F96" />}
+          {expandido ? <ChevronDown size={17} color="#6F7076" /> : <ChevronRight size={17} color="#6F7076" />}
         </div>
       </div>
 
@@ -4990,77 +5007,94 @@ function ProgramacaoCard({ item, livre = false, expandido, onToggle, onEditar, o
           <Star size={12} fill="#0A0A0A" /> Destaque
         </div>
       )}
-      <div style={{ padding: "14px 16px", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "center" }} onClick={alternar}>
-        <div>
-          {w && (
-            <div style={{ fontSize: 10.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.1em", marginBottom: 3 }}>
-              SEMANA {w.semana}/{w.total} · {formatarDiaMes(ref)} a {formatarDiaMes(fim)}
-            </div>
-          )}
-          <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: item.destaque ? "#FFFFFF" : "#D8D8D3", letterSpacing: "0.03em", textTransform: "uppercase" }}>
-            {item.nome || (w ? `Semana ${w.semana}` : "Programação")}
-          </div>
+      <div style={{ padding: "16px 16px", cursor: "pointer", display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10 }} onClick={alternar}>
+        <div style={{ minWidth: 0, flex: 1 }}>
+          {(() => {
+            const nomeProprio = item.nome && !/^semana\s*\d+$/i.test(String(item.nome).trim());
+            return (
+              <>
+                {w && (
+                  <div style={{ fontSize: 11, fontWeight: 700, color: "#8E8F96", letterSpacing: "0.08em", marginBottom: 4 }}>
+                    {nomeProprio ? <>SEMANA {w.semana} · </> : null}{formatarDiaMes(ref)} – {formatarDiaMes(fim)}
+                  </div>
+                )}
+                <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 19, lineHeight: 1.15, color: item.destaque ? "#FFFFFF" : "#F1EFE9" }}>
+                  {nomeProprio ? item.nome : (w ? `Semana ${w.semana}` : "Programação")}
+                </div>
+              </>
+            );
+          })()}
           {item.descricao && (
             <div style={{ fontSize: 13, color: "#D8D8D3", marginTop: 8, whiteSpace: "pre-wrap", lineHeight: 1.5 }}>{item.descricao}</div>
           )}
-          <div style={{ fontSize: 11.5, color: "#8E8F96", marginTop: 6, display: "flex", alignItems: "center", gap: 5 }}>
+          <div style={{ fontSize: 11.5, color: "#6F7076", marginTop: 7, display: "flex", alignItems: "center", gap: 5 }}>
             {!(item.destaque || livre) && <Lock size={11} />}
             {totalEx} exercício{totalEx === 1 ? "" : "s"} · {(item.destaque || livre) ? "Visível pra todos" : "Detalhes protegidos por senha"}
           </div>
           {podeEncerrar && onEncerrar && (
             <button
               onClick={(e) => { e.stopPropagation(); pedir(() => { if (window.confirm("Encerrar esta semana e enviar para o histórico (Semanas anteriores)?")) onEncerrar(item); }); }}
-              style={{ marginTop: 10, display: "inline-flex", alignItems: "center", gap: 6, background: "rgba(228,222,0,0.12)", border: "1px solid #E4DE0066", color: "#E4DE00", borderRadius: 999, padding: "6px 12px", fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}
+              style={{ marginTop: 10, display: "inline-flex", alignItems: "center", gap: 6, background: "none", border: "1px solid #3A3B40", color: "#E4DE00", borderRadius: 999, padding: "5px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}
             >
-              <Check size={13} /> Encerrar semana
+              <Check size={12} /> Encerrar semana
             </button>
           )}
           {item.encerrada && onReabrir && (
             <button
               onClick={(e) => { e.stopPropagation(); pedir(() => onReabrir(item)); }}
-              style={{ marginTop: 10, display: "inline-flex", alignItems: "center", gap: 6, background: "none", border: "1px solid #3A3B40", color: "#B9BABF", borderRadius: 999, padding: "6px 12px", fontSize: 12.5, fontWeight: 700, cursor: "pointer" }}
+              style={{ marginTop: 10, display: "inline-flex", alignItems: "center", gap: 6, background: "none", border: "1px solid #3A3B40", color: "#B9BABF", borderRadius: 999, padding: "5px 12px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}
             >
               Reabrir semana
             </button>
           )}
         </div>
-        {expandido ? <ChevronDown size={18} color="#8E8F96" /> : <ChevronRight size={18} color="#8E8F96" />}
+        <div style={{ paddingTop: 2 }}>{expandido ? <ChevronDown size={18} color="#6F7076" /> : <ChevronRight size={18} color="#6F7076" />}</div>
       </div>
 
       {expandido && (
-        <div style={{ padding: "0 16px 16px", borderTop: "1px solid #2E2F34" }}>
+        <div style={{ padding: "0 16px 16px", borderTop: "1px solid #26272B" }}>
           {diasComConteudo.length === 0 && (
             <div style={{ fontSize: 12.5, color: "#8E8F96", marginTop: 14 }}>Nenhum exercício definido nesta programação.</div>
           )}
           {Object.keys(resumoPrev).length > 0 && (
-            <div style={{ marginTop: 14, border: "1px dashed #E4DE0066", borderRadius: 10, padding: "9px 12px" }}>
-              <div style={{ fontSize: 10.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.08em", marginBottom: 4 }}>PREVISÃO DA SEMANA</div>
-              <div style={{ fontSize: 13, color: "#E6E4DE", lineHeight: 1.6 }}>{Object.entries(resumoPrev).sort((x, y) => y[1] - x[1]).map(([k, n]) => `${k} ${n}×`).join("  ·  ")}</div>
+            <div style={{ marginTop: 14 }}>
+              <div style={{ fontSize: 10, fontWeight: 700, color: "#6F7076", letterSpacing: "0.12em", marginBottom: 7 }}>PREVISÃO DA SEMANA · NÃO ENTRA NOS GRÁFICOS</div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {Object.entries(resumoPrev).sort((x, y) => y[1] - x[1]).map(([k, n]) => (
+                  <span key={k} style={{ background: "#232428", color: "#E6E4DE", borderRadius: 8, padding: "4px 9px", fontSize: 12, fontWeight: 600 }}>
+                    {k}{n > 1 && <span style={{ color: "#E4DE00", fontWeight: 800 }}> ×{n}</span>}
+                  </span>
+                ))}
+              </div>
             </div>
           )}
-          {diasComConteudo.map((d) => (
-            <div key={d.dia} style={{ marginTop: 14 }}>
-              <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 12.5, color: "#E4DE00", letterSpacing: "0.06em", textTransform: "uppercase" }}>
-                {NOMES_DIA[d.dia]}
+          <div style={{ marginTop: 6 }}>
+            {diasComConteudo.map((d, idx) => (
+              <div key={d.dia} style={{ display: "grid", gridTemplateColumns: "44px 1fr", gap: 10, padding: "12px 0", borderTop: idx === 0 ? "none" : "1px solid #26272B" }}>
+                <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 13, color: "#E4DE00", letterSpacing: "0.06em", paddingTop: 1 }}>
+                  {String(NOMES_DIA[d.dia] || "").slice(0, 3).toUpperCase()}
+                </div>
+                <div style={{ minWidth: 0 }}>
+                  {previsaoDoDia(d).length > 0 && (
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                      {previsaoDoDia(d).map((pv) => <span key={pv} title="Previsto" style={{ border: "1px dashed #4A4B52", color: "#C9CAD0", borderRadius: 8, padding: "3px 9px", fontSize: 12, fontWeight: 600 }}>{pv}</span>)}
+                    </div>
+                  )}
+                  {exerciciosDoDia(d).map((e, j) => (
+                    <div key={j} style={{ marginTop: previsaoDoDia(d).length > 0 || j > 0 ? 6 : 0, fontSize: 13.5, lineHeight: 1.4 }}>
+                      <span style={{ color: "#F1EFE9", fontWeight: 700 }}>{e.nome}</span>
+                      {e.objetivo && <span style={{ color: "#8E8F96", fontWeight: 500, fontSize: 12.5 }}> · {e.objetivo}</span>}
+                    </div>
+                  ))}
+                  {treinosDoDia(d).map((t) => (
+                    <div key={t.id} style={{ marginTop: 7, fontSize: 11.5, color: "#4CAF6D", fontWeight: 700 }}>
+                      ✓ Treino executado: {t.nome || "Treino"}{t.codigo ? ` · #${t.codigo}` : ""}
+                    </div>
+                  ))}
+                </div>
               </div>
-              {previsaoDoDia(d).length > 0 && (
-                <div style={{ marginTop: 5, display: "flex", flexWrap: "wrap", gap: 6 }}>
-                  {previsaoDoDia(d).map((p) => <span key={p} style={{ border: "1px dashed #E4DE00", color: "#E4DE00", borderRadius: 999, padding: "2px 9px", fontSize: 11.5, fontWeight: 700 }}>previsto: {p}</span>)}
-                </div>
-              )}
-              {exerciciosDoDia(d).map((e, j) => (
-                <div key={j} style={{ marginTop: 5, fontSize: 13.5, lineHeight: 1.4 }}>
-                  <span style={{ color: "#F1EFE9", fontWeight: 700 }}>{e.nome}</span>
-                  {e.objetivo && <span style={{ color: "#E4DE00", fontWeight: 600, fontSize: 12.5 }}> — {e.objetivo}</span>}
-                </div>
-              ))}
-              {treinosDoDia(d).map((t) => (
-                <div key={t.id} style={{ marginTop: 6, fontSize: 11.5, color: "#4CAF6D", fontWeight: 700 }}>
-                  ✓ Treino executado: {t.nome || "Treino"}{t.codigo ? ` · #${t.codigo}` : ""}
-                </div>
-              ))}
-            </div>
-          ))}
+            ))}
+          </div>
           <div style={{ display: "flex", gap: 10, marginTop: 18 }}>
             <GhostButton onClick={() => onEditar(item)} style={{ flex: 1 }}><Pencil size={14} /> Editar</GhostButton>
             <GhostButton onClick={() => onExcluir(item.id)} style={{ flex: 1 }}><Trash2 size={14} /> Excluir</GhostButton>
