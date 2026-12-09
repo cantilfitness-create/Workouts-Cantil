@@ -7375,9 +7375,9 @@ function BuscaWorkoutApp({ onEscolher }) {
   );
 }
 
-function RegistroHybridForm({ tipo, sessao, nomesSugeridos, aptidoes = APTIDOES_HYBRID, salvando, onSalvar, onCancelar }) {
+function RegistroHybridForm({ tipo, sessao, nomesSugeridos, aptidoes = APTIDOES_HYBRID, salvando, onSalvar, onCancelar, workoutInicial = null, dataInicial = "" }) {
   const [f, setF] = useState({
-    data: dataISOLocal(new Date()), nome: "", aptidao: "", codigoApp: "", evento: "", formato: "FOR TIME", tempo: "", reps: "", rx: "RX",
+    data: dataInicial || dataISOLocal(new Date()), nome: "", aptidao: "", codigoApp: "", evento: "", formato: "FOR TIME", tempo: "", reps: "", rx: "RX",
     descricao: "", carga: "", obs: "", tipoCorrida: TIPOS_CORRIDA[0], km: "", fc: "", categoria: CATEGORIAS_HYROX[0],
     segs: SEGMENTOS_HYROX.map(() => ""),
   });
@@ -7391,6 +7391,7 @@ function RegistroHybridForm({ tipo, sessao, nomesSugeridos, aptidoes = APTIDOES_
     const fmt = blocos.map((b) => b.formato).find((x) => FORMATOS.includes(x));
     setF((p) => ({ ...p, nome: tituloLegivel(w.nome) || w.nome || "", descricao: descr || p.descricao, aptidao: apt || p.aptidao, formato: fmt || p.formato, codigoApp: w.codigo || "" }));
   };
+  useEffect(() => { if (workoutInicial) importar(workoutInicial); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []); // vindo de uma aula: já preenche com o treino dela
   const opcoesApt = [...new Set([...aptidoes, f.aptidao].filter(Boolean))];
 
   const totalHyrox = f.segs.map(parseTempo).reduce((s, v) => s + (v || 0), 0);
@@ -8108,6 +8109,22 @@ function GraduacaoHybrid({ cfg, registros, sessao, coach, onTeste, onEditar, onA
    e todos da equipe veem quem confirmou. Usa o mesmo código de acesso da equipe.
    (tipos 'aula' e 'checkin' em hybrid_registros · rode hybrid_checkin.sql)
 ================================================================= */
+// Texto dos "Objetivos" de um treino (campo objetivos de cada workout), para o início aparecer na tela de check-in
+function objetivosDoTreino(w) {
+  const blocos = (w && w.blocos) || [];
+  const com = blocos.map((b, i) => ({ i, t: String(b.objetivos || "").trim() })).filter((x) => x.t);
+  if (!com.length) return "";
+  return com.length === 1 && blocos.length === 1 ? com[0].t : com.map((x) => `Workout ${x.i + 1}: ${x.t}`).join("\n");
+}
+// Treinador liga (ou tira) um treino da lista numa aula. Precisa rodar hybrid_aula_treino.sql no Supabase.
+async function hybridAulaTreinoDb(codigo, senha, aulaId, w) {
+  const { data, error } = await supabase.rpc("hybrid_aula_treino", {
+    p_codigo: codigo, p_senha: senha, p_id: String(aulaId),
+    p_workout_id: w ? String(w.id) : "", p_nome: w ? w.nome || "" : "", p_codigo_treino: w ? w.codigo || "" : "", p_objetivos: w ? w.objetivos || "" : "",
+  });
+  if (error) { console.error(error); return false; }
+  return !!data;
+}
 const DIAS_CURTOS = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
 const fmtDiaAula = (iso) => `${DIAS_CURTOS[new Date(`${iso}T12:00:00`).getDay()]} · ${iso.slice(8, 10)}/${iso.slice(5, 7)}`;
 const somaDiasISO = (iso, n) => { const d = new Date(`${iso}T12:00:00`); d.setDate(d.getDate() + n); return dataISOLocal(d); };
@@ -8158,8 +8175,12 @@ function AulaHybridForm({ salvando, onSalvar, onCancelar }) {
   );
 }
 
-function AulasHybrid({ registros, sessao, coach, ocupado, onNova, onCheckin, onExcluirAula, onAtualizar, onAtivarCoach }) {
+function AulasHybrid({ registros, sessao, coach, ocupado, onNova, onCheckin, onExcluirAula, onAtualizar, onAtivarCoach, onDefinirTreino, onResultado }) {
   const [verPassadas, setVerPassadas] = useState(false);
+  const [treinoAberto, setTreinoAberto] = useState(null); // aula cujo treino está aberto
+  const [escolhendoPara, setEscolhendoPara] = useState(null); // aula que está recebendo um treino (treinador)
+  const [treinos, setTreinos] = useState({}); // workoutId -> treino completo (null = não achou)
+  const pedidos = useRef(new Set());
   const hoje = dataISOLocal(new Date());
   const eu = normalizarTexto(sessao.atleta);
   const aulas = registros.filter((r) => r.tipo === "aula");
@@ -8167,6 +8188,18 @@ function AulasHybrid({ registros, sessao, coach, ocupado, onNova, onCheckin, onE
   const chave = (x) => `${x.data}${(x.dados && x.dados.hora) || ""}`;
   const proximas = aulas.filter((x) => x.data >= hoje).sort((x, y) => chave(x).localeCompare(chave(y)));
   const passadas = aulas.filter((x) => x.data < hoje).sort((x, y) => chave(y).localeCompare(chave(x))).slice(0, 15);
+  // busca os treinos ligados às aulas (ao vivo, para refletir edições do treino)
+  const idsTreino = [...new Set([...proximas, ...passadas].map((x) => x.dados && x.dados.workoutId).filter(Boolean))].join(",");
+  useEffect(() => {
+    let vivo = true;
+    idsTreino.split(",").filter((id) => id && !pedidos.current.has(id)).forEach(async (id) => {
+      pedidos.current.add(id);
+      let w = null;
+      try { w = await fetchWorkoutById(id); } catch { w = null; }
+      if (vivo) setTreinos((prev) => ({ ...prev, [id]: w }));
+    });
+    return () => { vivo = false; };
+  }, [idsTreino]);
   // quem confirmou cada aula (uma vez por pessoa)
   const quemVai = (id) => {
     const mapa = new Map();
@@ -8203,6 +8236,40 @@ function AulasHybrid({ registros, sessao, coach, ocupado, onNova, onCheckin, onE
           {coach && <Trash2 size={15} color="#6F7076" style={{ cursor: "pointer", flexShrink: 0 }} onClick={() => onExcluirAula(a)} />}
         </div>
         {a.dados && a.dados.descricao && <div style={{ fontSize: 14, color: "#B9BABF", lineHeight: 1.5, marginTop: 8, whiteSpace: "pre-wrap" }}>{a.dados.descricao}</div>}
+        {a.dados && a.dados.workoutId ? (() => {
+          const wv = treinos[a.dados.workoutId];
+          const obj = (wv ? objetivosDoTreino(wv) : "") || a.dados.workoutObjetivos || "";
+          const nomeW = (wv && (tituloLegivel(wv.nome) || wv.nome)) || a.dados.workoutNome || "Treino";
+          const meu = registros.find((r) => r.tipo === "treino" && r.dados && r.dados.aulaId === a.id && normalizarTexto(r.atleta) === eu);
+          return (
+            <>
+              <button type="button" onClick={() => setTreinoAberto(a)} style={{ display: "block", width: "100%", boxSizing: "border-box", textAlign: "left", cursor: "pointer", marginTop: 12, background: "#16171A", border: "1px solid #26272B", borderLeft: "3px solid #E4DE00", borderRadius: 10, padding: "10px 12px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 7 }}>
+                  <Dumbbell size={13} color="#E4DE00" />
+                  <span style={{ flex: 1, fontSize: 10.5, fontWeight: 800, letterSpacing: "0.12em", color: "#E4DE00" }}>TREINO DA AULA</span>
+                  {meu && <span style={{ fontSize: 11, fontWeight: 700, color: "#7FD69A" }}>✓ resultado</span>}
+                  <span style={{ fontSize: 12, color: "#8E8F96", display: "inline-flex", alignItems: "center" }}>Ver completo <ChevronRight size={14} /></span>
+                </div>
+                <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 16, color: "#FFFFFF", marginTop: 6, lineHeight: 1.2 }}>{nomeW}</div>
+                {obj && (
+                  <div style={{ fontSize: 13, color: "#B9BABF", lineHeight: 1.5, marginTop: 6, display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden", whiteSpace: "pre-wrap" }}>
+                    <span style={{ color: "#8E8F96", fontWeight: 700 }}>Objetivos: </span>{obj}
+                  </div>
+                )}
+              </button>
+              {coach && (
+                <div style={{ display: "flex", gap: 14, marginTop: 6 }}>
+                  <button onClick={() => setEscolhendoPara(a)} style={{ background: "none", border: "none", padding: 0, color: "#8E8F96", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Trocar treino</button>
+                  <button onClick={() => onDefinirTreino(a, null)} style={{ background: "none", border: "none", padding: 0, color: "#8E8F96", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>Remover</button>
+                </div>
+              )}
+            </>
+          );
+        })() : (coach && !passada && (
+          <button onClick={() => setEscolhendoPara(a)} style={{ marginTop: 10, display: "inline-flex", alignItems: "center", gap: 6, background: "none", border: "1px dashed #4A4B52", borderRadius: 8, color: "#B9BABF", fontSize: 12.5, fontWeight: 700, padding: "6px 10px", cursor: "pointer" }}>
+            <Dumbbell size={13} /> Definir treino desta aula
+          </button>
+        ))}
         <div style={{ fontSize: 13.5, color: "#8E8F96", marginTop: 8, lineHeight: 1.5 }}>
           {lista.length === 0 ? (passada ? "Sem presenças" : "Ninguém confirmou ainda") : lista.map(([k, nome], idx) => (
             <span key={k} style={{ color: k === eu ? "#E4DE00" : "#C9CAD0", fontWeight: k === eu ? 700 : 500 }}>{nome}{idx < lista.length - 1 ? ", " : ""}</span>
@@ -8237,6 +8304,37 @@ function AulasHybrid({ registros, sessao, coach, ocupado, onNova, onCheckin, onE
           <button onClick={onAtivarCoach} style={{ background: "none", border: "none", color: "#55565C", fontSize: 12, cursor: "pointer", padding: 0, display: "inline-flex", alignItems: "center", gap: 6 }}><Lock size={11} /> Treinador</button>
         </div>
       )}
+      {escolhendoPara && (
+        <BuscaWorkoutSheet
+          onFechar={() => setEscolhendoPara(null)}
+          onEscolher={(w) => { const a = escolhendoPara; setEscolhendoPara(null); onDefinirTreino(a, { id: w.id, nome: w.nome, codigo: w.codigo, objetivos: objetivosDoTreino(w) }); }}
+        />
+      )}
+      {treinoAberto && (() => {
+        const a = treinoAberto;
+        const wv = treinos[a.dados.workoutId];
+        const meu = registros.find((r) => r.tipo === "treino" && r.dados && r.dados.aulaId === a.id && normalizarTexto(r.atleta) === eu);
+        const valorMeu = meu ? (meu.dados.tempoSeg != null ? fmtTempo(meu.dados.tempoSeg) : meu.dados.reps != null ? `${meu.dados.reps} reps` : "") : "";
+        return (
+          <Sheet title={(wv && (tituloLegivel(wv.nome) || wv.nome)) || a.dados.workoutNome || "Treino da aula"} onClose={() => setTreinoAberto(null)}>
+            <div style={{ fontSize: 12.5, color: "#8E8F96", fontWeight: 700, letterSpacing: "0.05em", textTransform: "uppercase" }}>{fmtDiaAula(a.data)}{a.dados.hora ? ` · ${a.dados.hora}` : ""} · {a.nome}</div>
+            {wv === undefined ? <Spinner /> : wv === null ? (
+              <div style={{ marginTop: 14 }}>
+                <EmptyState text="Não consegui abrir o treino completo agora." />
+                {a.dados.workoutObjetivos && <div style={{ fontSize: 14, color: "#B9BABF", lineHeight: 1.6, whiteSpace: "pre-wrap" }}><b style={{ color: "#8E8F96" }}>Objetivos: </b>{a.dados.workoutObjetivos}</div>}
+              </div>
+            ) : <WorkoutDetalhes w={wv} />}
+            {meu && (
+              <div style={{ marginTop: 18, background: "rgba(76,175,109,0.10)", border: "1px solid rgba(76,175,109,0.35)", borderRadius: 10, padding: "9px 12px", fontSize: 13, color: "#7FD69A", fontWeight: 700 }}>
+                ✓ Seu resultado: {valorMeu}{meu.dados.rx ? ` · ${meu.dados.rx}` : ""}
+              </div>
+            )}
+            <PrimaryButton disabled={!wv} onClick={() => { setTreinoAberto(null); onResultado(a, wv); }} style={{ width: "100%", marginTop: 16 }}>
+              <Plus size={16} /> {meu ? "Inserir outro resultado" : "Inserir meu resultado"}
+            </PrimaryButton>
+          </Sheet>
+        );
+      })()}
     </div>
   );
 }
@@ -8468,6 +8566,7 @@ function HybridCantil() {
   const [editorAberto, setEditorAberto] = useState(false);
   const [subProva, setSubProva] = useState("workouts");
   const [novaAula, setNovaAula] = useState(false);
+  const [aulaResultado, setAulaResultado] = useState(null); // { aula, w } quando o resultado vem do treino de uma aula
   const [noticias, setNoticias] = useState(null); // null = carregando · "erro" = falha · lista
   const [novaNoticia, setNovaNoticia] = useState(false);
   const [salvando, setSalvando] = useState(false);
@@ -8607,12 +8706,24 @@ function HybridCantil() {
   const salvar = async (reg) => {
     if (salvando) return;
     setSalvando(true);
-    const novo = await hybridSalvarDb(sessao.codigo, reg);
+    const regFinal = aulaResultado ? { ...reg, dados: { ...reg.dados, aulaId: aulaResultado.aula.id } } : reg; // liga o resultado à aula
+    const novo = await hybridSalvarDb(sessao.codigo, regFinal);
     setSalvando(false);
     if (!novo) { mostrarToast("Não consegui salvar. Tente de novo."); return; }
     setRegistros((prev) => [novo, ...prev]);
     setNovoTipo(null);
+    setAulaResultado(null);
     mostrarToast("Registro salvo!");
+  };
+  const definirTreinoAula = async (aula, w) => {
+    const ok = await hybridAulaTreinoDb(sessao.codigo, coachSenha, aula.id, w);
+    if (!ok) { mostrarToast("Não consegui salvar o treino da aula. Rode o hybrid_aula_treino.sql e confira a senha."); return; }
+    setRegistros((prev) => prev.map((x) => {
+      if (x.id !== aula.id) return x;
+      const { workoutId, workoutNome, workoutCodigo, workoutObjetivos, ...resto } = x.dados || {};
+      return { ...x, dados: w ? { ...resto, workoutId: w.id, workoutNome: w.nome, workoutCodigo: w.codigo, workoutObjetivos: w.objetivos } : resto };
+    }));
+    mostrarToast(w ? "Treino definido na aula" : "Treino removido da aula");
   };
   const excluir = async (r) => {
     const minha = normalizarTexto(r.atleta) === normalizarTexto(sessao.atleta);
@@ -8664,6 +8775,7 @@ function HybridCantil() {
             {aba === "aulas" ? (
               <AulasHybrid registros={registros} sessao={sessao} coach={!!coachSenha} ocupado={salvando}
                 onNova={() => setNovaAula(true)} onCheckin={alternarCheckin} onExcluirAula={excluirAula}
+                onDefinirTreino={definirTreinoAula} onResultado={(aula, w) => { setAulaResultado({ aula, w }); setNovoTipo("treino"); }}
                 onAtualizar={async () => { await carregar(sessao); mostrarToast("Atualizado"); }} onAtivarCoach={ativarCoach} />
             ) : aba === "noticias" ? (
               <NoticiasHybrid noticias={noticias} coach={!!coachSenha} onNova={() => setNovaNoticia(true)} onExcluir={excluirNoticia}
@@ -8690,8 +8802,9 @@ function HybridCantil() {
       </div>
 
       {novoTipo && (
-        <Sheet title={INFO_ABAS_HYBRID[novoTipo].titulo} onClose={() => setNovoTipo(null)}>
-          <RegistroHybridForm tipo={novoTipo} sessao={sessao} nomesSugeridos={nomesSugeridos} aptidoes={aptidoesHy} salvando={salvando} onSalvar={salvar} onCancelar={() => setNovoTipo(null)} />
+        <Sheet title={INFO_ABAS_HYBRID[novoTipo].titulo} onClose={() => { setNovoTipo(null); setAulaResultado(null); }}>
+          <RegistroHybridForm tipo={novoTipo} sessao={sessao} nomesSugeridos={nomesSugeridos} aptidoes={aptidoesHy} salvando={salvando} onSalvar={salvar} onCancelar={() => { setNovoTipo(null); setAulaResultado(null); }}
+            workoutInicial={aulaResultado ? aulaResultado.w : null} dataInicial={aulaResultado ? aulaResultado.aula.data : ""} />
         </Sheet>
       )}
       {novaAula && (
