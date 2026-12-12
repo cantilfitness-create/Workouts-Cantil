@@ -985,6 +985,8 @@ function formatarDataCurta(iso) {
 }
 function rotuloResultado(r) {
   const data = formatarDataCurta(r.data);
+  // veio do painel Cantil Hybrid: aparece para todos, com a ressalva de que é resultado de atleta híbrido
+  if (r.origem === "hybrid") return `Resultado de atleta híbrido ${r.pessoa || "—"}${data ? ` · ${data}` : ""}`;
   if (r.tipo === "pessoa") return `Resultados de ${r.pessoa || "—"}${data ? ` · ${data}` : ""}`;
   return `Resultados da turma no dia${data ? `: ${data}` : ""}`;
 }
@@ -2821,6 +2823,7 @@ function ResultadoSheet({ w, inicial, salvando, onSalvar, onFechar }) {
       id: inicial ? inicial.id : undefined,
       criadoEm: inicial ? inicial.criadoEm : undefined,
       tipo, pessoa: tipo === "pessoa" ? pessoa.trim() : "", data, bloco, texto: texto.trim(),
+      ...(inicial && inicial.origem ? { origem: inicial.origem, equipe: inicial.equipe, hybridId: inicial.hybridId } : {}),
     });
   };
 
@@ -7380,6 +7383,7 @@ function RegistroHybridForm({ tipo, sessao, nomesSugeridos, aptidoes = APTIDOES_
     data: dataInicial || dataISOLocal(new Date()), nome: "", aptidao: "", codigoApp: "", evento: "", formato: "FOR TIME", tempo: "", reps: "", rx: "RX",
     descricao: "", carga: "", obs: "", tipoCorrida: TIPOS_CORRIDA[0], km: "", fc: "", categoria: CATEGORIAS_HYROX[0],
     segs: SEGMENTOS_HYROX.map(() => ""),
+    workoutId: "", workoutNome: "", publicar: true, // treino do app ligado a este registro
   });
   const [erro, setErro] = useState("");
   const set = (k, v) => setF((p) => ({ ...p, [k]: v }));
@@ -7389,8 +7393,14 @@ function RegistroHybridForm({ tipo, sessao, nomesSugeridos, aptidoes = APTIDOES_
     const objetivos = foldTxt(blocos.map((b) => b.objetivos || "").join(" "));
     const apt = aptidoes.find((x) => objetivos.includes(foldTxt(x)));
     const fmt = blocos.map((b) => b.formato).find((x) => FORMATOS.includes(x));
-    setF((p) => ({ ...p, nome: tituloLegivel(w.nome) || w.nome || "", descricao: descr || p.descricao, aptidao: apt || p.aptidao, formato: fmt || p.formato, codigoApp: w.codigo || "" }));
+    setF((p) => ({ ...p, nome: tituloLegivel(w.nome) || w.nome || "", descricao: descr || p.descricao, aptidao: apt || p.aptidao, formato: fmt || p.formato, codigoApp: w.codigo || "", workoutId: w.id, workoutNome: tituloLegivel(w.nome) || w.nome || "" }));
   };
+  // Corrida não importa campos: só liga o registro ao treino
+  const escolherWorkout = (w) => {
+    if (tipo === "corrida") setF((p) => ({ ...p, codigoApp: w.codigo || "", workoutId: w.id, workoutNome: tituloLegivel(w.nome) || w.nome || "" }));
+    else importar(w);
+  };
+  const dadosWorkout = () => (f.workoutId ? { workoutId: f.workoutId, workoutNome: f.workoutNome, workoutCodigo: f.codigoApp || "", publicarGeral: !!f.publicar } : {});
   useEffect(() => { if (workoutInicial) importar(workoutInicial); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, []); // vindo de uma aula: já preenche com o treino dela
   const opcoesApt = [...new Set([...aptidoes, f.aptidao].filter(Boolean))];
 
@@ -7411,6 +7421,7 @@ function RegistroHybridForm({ tipo, sessao, nomesSugeridos, aptidoes = APTIDOES_
       return onSalvar({ ...base, nome: f.nome.trim(), dados: {
         aptidao: f.aptidao, workoutCodigo: f.codigoApp || "", formato: f.formato, rx: f.rx, evento: f.evento.trim(), descricao: f.descricao.trim(), carga: f.carga.trim(), obs: f.obs.trim(),
         ...(amrap ? { reps } : { tempoSeg }),
+        ...dadosWorkout(),
       } });
     }
     if (tipo === "corrida") {
@@ -7421,6 +7432,7 @@ function RegistroHybridForm({ tipo, sessao, nomesSugeridos, aptidoes = APTIDOES_
       const fc = f.fc.trim() ? Number(f.fc) : null;
       return onSalvar({ ...base, nome: `${f.tipoCorrida} · ${fmtKm(km)}`, dados: {
         tipoCorrida: f.tipoCorrida, km, tempoSeg, paceSeg: tempoSeg / km, fc: fc && !isNaN(fc) ? fc : null, obs: f.obs.trim(),
+        ...dadosWorkout(),
       } });
     }
     // hyrox
@@ -7437,9 +7449,27 @@ function RegistroHybridForm({ tipo, sessao, nomesSugeridos, aptidoes = APTIDOES_
       <div style={{ fontSize: 12.5, color: "#9A9A94", marginBottom: 12 }}>Atleta: <b style={{ color: "#E4DE00" }}>{sessao.atleta}</b> · {sessao.equipe}</div>
       <Field label="Data"><TextInput type="date" value={f.data} onChange={(e) => set("data", e.target.value)} /></Field>
 
+      {tipo !== "hyrox" && (
+        <>
+          <BuscaWorkoutApp onEscolher={escolherWorkout} />
+          {f.workoutId && (
+            <div style={{ marginBottom: 14, background: "#1C1D20", border: "1px solid #2E2F34", borderLeft: "3px solid #E4DE00", borderRadius: 10, padding: "10px 12px" }}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                <Dumbbell size={15} color="#E4DE00" style={{ flexShrink: 0 }} />
+                <div style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: "#F1EFE9", fontWeight: 700 }}>{f.workoutNome || "Treino"}{f.codigoApp ? <span style={{ color: "#8E8F96", fontWeight: 600 }}> · #{f.codigoApp}</span> : null}</div>
+                <X size={17} color="#9A9A94" style={{ cursor: "pointer", flexShrink: 0 }} onClick={() => setF((p) => ({ ...p, workoutId: "", workoutNome: "", codigoApp: "" }))} />
+              </div>
+              <label style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 10, cursor: "pointer", fontSize: 12.5, color: "#B9BABF", lineHeight: 1.45 }}>
+                <input type="checkbox" checked={!!f.publicar} onChange={(e) => set("publicar", e.target.checked)} style={{ marginTop: 2 }} />
+                <span>Mostrar também no treino, para todos do app, como <b style={{ color: "#E4DE00" }}>“Resultado de atleta híbrido {sessao.atleta}”</b>.</span>
+              </label>
+            </div>
+          )}
+        </>
+      )}
+
       {(tipo === "prova" || tipo === "treino") && (
         <>
-          {tipo === "treino" && <BuscaWorkoutApp onEscolher={importar} />}
           <Field label={tipo === "prova" ? "Workout / prova" : "Workout fechado"}>
             <TextInput list="hy-nomes" value={f.nome} onChange={(e) => set("nome", e.target.value)} placeholder={tipo === "prova" ? "Ex: Workout 1 – Fran" : "Ex: Murph, Cindy, 5 rounds..."} />
             <datalist id="hy-nomes">{nomesSugeridos.map((n) => <option key={n} value={n} />)}</datalist>
@@ -7538,6 +7568,8 @@ function RegistroHybridCard({ r, minha, onExcluir }) {
     linhas.push(`Corridas: ${fmtTempo(run)} · Estações: ${fmtTempo(est)}`);
   }
   if (d.obs) linhas.push(d.obs);
+  if (d.workoutNome) linhas.unshift(`Treino: ${d.workoutNome}${d.workoutCodigo ? ` · #${d.workoutCodigo}` : ""}`);
+  if (d.resultadoGeralId) badges = [...badges, "Publicado no treino"];
   return (
     <div style={{ ...cardHy, borderLeft: `3px solid ${minha ? "#E4DE00" : "#3A3B40"}` }}>
       <div style={{ display: "flex", alignItems: "flex-start", gap: 10 }}>
@@ -8115,6 +8147,37 @@ function objetivosDoTreino(w) {
   const com = blocos.map((b, i) => ({ i, t: String(b.objetivos || "").trim() })).filter((x) => x.t);
   if (!com.length) return "";
   return com.length === 1 && blocos.length === 1 ? com[0].t : com.map((x) => `Workout ${x.i + 1}: ${x.t}`).join("\n");
+}
+// Resultado do Hybrid vira também um resultado do treino (aparece para todo mundo, marcado como "atleta híbrido")
+function textoResultadoHybrid(reg) {
+  const d = reg.dados || {};
+  const partes = [];
+  if (reg.tipo === "corrida") {
+    partes.push(`${fmtKm(d.km || 0)} em ${fmtTempo(d.tempoSeg)}`);
+    if (d.paceSeg) partes.push(fmtPace(d.paceSeg));
+    if (d.tipoCorrida) partes.push(d.tipoCorrida);
+  } else {
+    const v = valorWorkout(reg);
+    if (v != null) partes.push(fmtWorkout(v, d.formato));
+    if (d.rx) partes.push(d.rx);
+  }
+  const linhas = [partes.join(" · ")];
+  if (d.carga) linhas.push(`Carga: ${d.carga}`);
+  if (d.fc) linhas.push(`FC média: ${d.fc} bpm`);
+  if (d.obs) linhas.push(d.obs);
+  return linhas.filter(Boolean).join("\n");
+}
+async function publicarResultadoNoTreino(workoutId, item) {
+  const fresco = await fetchWorkoutById(workoutId); // lista mais recente, para não apagar o que outra pessoa acabou de salvar
+  if (!fresco) return false;
+  return salvarResultadosDb(workoutId, [...(fresco.resultados || []), item]);
+}
+async function removerResultadoDoTreino(workoutId, resultadoId) {
+  const fresco = await fetchWorkoutById(workoutId);
+  if (!fresco) return false;
+  const lista = fresco.resultados || [];
+  if (!lista.some((x) => x.id === resultadoId)) return true;
+  return salvarResultadosDb(workoutId, lista.filter((x) => x.id !== resultadoId));
 }
 // Treinador liga (ou tira) um treino da lista numa aula. Precisa rodar hybrid_aula_treino.sql no Supabase.
 async function hybridAulaTreinoDb(codigo, senha, aulaId, w) {
@@ -8706,14 +8769,25 @@ function HybridCantil() {
   const salvar = async (reg) => {
     if (salvando) return;
     setSalvando(true);
-    const regFinal = aulaResultado ? { ...reg, dados: { ...reg.dados, aulaId: aulaResultado.aula.id } } : reg; // liga o resultado à aula
+    let regFinal = aulaResultado ? { ...reg, dados: { ...reg.dados, aulaId: aulaResultado.aula.id } } : reg; // liga o resultado à aula
+    const publicar = !!(regFinal.dados && regFinal.dados.workoutId && regFinal.dados.publicarGeral);
+    const resultadoGeralId = publicar ? uid() : "";
+    if (publicar) regFinal = { ...regFinal, dados: { ...regFinal.dados, resultadoGeralId } };
     const novo = await hybridSalvarDb(sessao.codigo, regFinal);
+    if (!novo) { setSalvando(false); mostrarToast("Não consegui salvar. Tente de novo."); return; }
+    // também no treino (acesso geral), marcado como resultado de atleta híbrido
+    let publicado = true;
+    if (publicar) {
+      publicado = await publicarResultadoNoTreino(regFinal.dados.workoutId, {
+        id: resultadoGeralId, tipo: "pessoa", pessoa: regFinal.atleta, data: regFinal.data, texto: textoResultadoHybrid(regFinal),
+        origem: "hybrid", equipe: regFinal.equipe, hybridId: novo.id, criadoEm: new Date().toISOString(),
+      });
+    }
     setSalvando(false);
-    if (!novo) { mostrarToast("Não consegui salvar. Tente de novo."); return; }
     setRegistros((prev) => [novo, ...prev]);
     setNovoTipo(null);
     setAulaResultado(null);
-    mostrarToast("Registro salvo!");
+    mostrarToast(publicar ? (publicado ? "Salvo e publicado no treino" : "Salvo aqui, mas não consegui publicar no treino") : "Registro salvo!");
   };
   const definirTreinoAula = async (aula, w) => {
     const ok = await hybridAulaTreinoDb(sessao.codigo, coachSenha, aula.id, w);
@@ -8734,6 +8808,7 @@ function HybridCantil() {
       if (!senha) return;
     }
     const ok = await hybridExcluirDb(sessao.codigo, r.id, sessao.atleta, senha);
+    if (ok && r.dados && r.dados.workoutId && r.dados.resultadoGeralId) await removerResultadoDoTreino(r.dados.workoutId, r.dados.resultadoGeralId); // tira também do treino
     if (ok) { setRegistros((prev) => prev.filter((x) => x.id !== r.id)); mostrarToast("Registro excluído"); }
     else mostrarToast("Não consegui excluir (senha incorreta?)");
   };
