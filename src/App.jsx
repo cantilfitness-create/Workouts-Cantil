@@ -1313,7 +1313,7 @@ function useSenhaGate(senhaCorreta) {
     <Sheet title="Senha necessária" onClose={() => setAberto(false)}>
       <div style={{ fontSize: 13, color: "#B9BABF", marginBottom: 14, display: "flex", gap: 8, alignItems: "flex-start" }}>
         <Lock size={16} color="#E4DE00" style={{ flexShrink: 0, marginTop: 1 }} />
-        Só quem tem a senha pode fazer essa alteração. Depois de digitar, fica liberado enquanto você estiver usando o app. A senha só volta a ser pedida após 5 minutos sem atividade.
+        Só quem tem a senha pode abrir este conteúdo ou fazer alterações. Depois de digitar, fica liberado enquanto você estiver usando o app. A senha só volta a ser pedida após 5 minutos sem atividade.
       </div>
       <Field label="Senha">
         <TextInput
@@ -1580,6 +1580,7 @@ function BibliotecaTab({ exercicios, recarregar, senha }) {
   const [pendenteOrigem, setPendenteOrigem] = useState(null); // nome original quando o cadastro vem da lista "A cadastrar"
   const [form, setForm] = useState({ nome: "", nivel: "", grupoGrande: "", grupoMenor: "", equipamento: "", descricao: "", link: "" });
   const { pedir, Modal } = useSenhaGate(senha);
+  const liberado = useContext(SessaoContext).liberado();
 
   useEffect(() => { (async () => setProgramacoes(await fetchProgramacoes()))(); }, []);
   useEffect(() => { (async () => setSugestoes((await fetchSugestoesExercicios()) || []))(); }, []);
@@ -1760,7 +1761,7 @@ function BibliotecaTab({ exercicios, recarregar, senha }) {
 
       <GlossarioCard senha={senha} />
 
-      {(pendentes.length > 0 || ignoradasLista.length > 0) && (
+      {liberado && (pendentes.length > 0 || ignoradasLista.length > 0) && (
         <div style={{ background: "#1C1D20", border: "1px solid rgba(255,138,61,0.4)", borderRadius: 10, marginBottom: 12, overflow: "hidden" }}>
           <button
             onClick={() => setMostrarPend(!mostrarPend)}
@@ -1922,12 +1923,13 @@ function BibliotecaTab({ exercicios, recarregar, senha }) {
                       )}
                       {ex.link && (
                         <a
-                          href={ex.link}
+                          href={liberado ? ex.link : undefined}
+                          onClick={(e) => { if (liberado) return; e.preventDefault(); pedir(() => window.open(ex.link, "_blank", "noopener,noreferrer")); }}
                           target="_blank"
                           rel="noopener noreferrer"
-                          style={{ display: "inline-flex", alignItems: "center", gap: 5, marginTop: 8, color: "#E4DE00", fontSize: 12.5, fontWeight: 700, textDecoration: "none" }}
+                          style={{ display: "inline-flex", alignItems: "center", gap: 5, marginTop: 8, color: "#E4DE00", fontSize: 12.5, fontWeight: 700, textDecoration: "none", cursor: "pointer" }}
                         >
-                          <PlayCircle size={14} /> Ver demonstração
+                          {liberado ? <PlayCircle size={14} /> : <Lock size={14} />} Ver demonstração
                         </a>
                       )}
                       <div style={{ display: "flex", gap: 8, marginTop: 12 }}>
@@ -2358,6 +2360,120 @@ function EditorPorAptidao({ itens, setItens, biblioteca, objetivoDe, jaNoDia }) 
 }
 
 // Janela do botão "Treino executado": 1) escolhe a pasta da programação  2) revisa/edita os exercícios  3) lança
+// Treino feito, visível sem sair da janela "Treino executado"
+function TreinoFeito({ w }) {
+  const [aberto, setAberto] = useState(false);
+  return (
+    <div style={{ position: "sticky", top: 0, zIndex: 5, background: "#212226", padding: "6px 0", marginBottom: 8 }}>
+      <GhostButton onClick={() => setAberto(!aberto)} style={{ width: "100%" }}>
+        {aberto ? <EyeOff size={14} /> : <Eye size={14} />} {aberto ? "Ocultar treino feito" : "Ver treino feito"}
+      </GhostButton>
+      {aberto && (
+        <div style={{ maxHeight: "38vh", overflowY: "auto", border: "1px solid #2E2F34", borderRadius: 10, padding: "0 12px 12px", marginTop: 6 }}>
+          <WorkoutDetalhes w={w} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Avaliação anônima: os colegas não veem nomes; só o admin (senha conferida no banco)
+function AvaliacaoAnonimaCard({ onToast }) {
+  const [aberto, setAberto] = useState(false);
+  const [cfg, setCfg] = useState(null);
+  const [erro, setErro] = useState("");
+  const [nome, setNome] = useState("");
+  const [texto, setTexto] = useState("");
+  const [senhaAdmin, setSenhaAdmin] = useState("");
+  const [modo, setModo] = useState("responder"); // responder | entrar | admin
+  const [respostas, setRespostas] = useState([]);
+  const [ocupado, setOcupado] = useState(false);
+
+  const rpc = async (fn, args) => {
+    setErro(""); setOcupado(true);
+    const { data, error } = await supabase.rpc(fn, args);
+    setOcupado(false);
+    if (error) { setErro(error.message); return { falhou: true }; }
+    return { data };
+  };
+  const abrir = async () => {
+    setAberto(true); setModo("responder"); setCfg(null); setSenhaAdmin(""); setRespostas([]);
+    const r = await rpc("anonima_config");
+    if (!r.falhou) setCfg(r.data);
+  };
+  const minimo = cfg ? Number(cfg.minimo) || 0 : 0;
+  const tamanho = texto.trim().length;
+  const pode = nome.trim() && tamanho >= Math.max(minimo, 1) && !ocupado;
+
+  const enviar = async () => {
+    const r = await rpc("anonima_enviar", { p_nome: nome.trim(), p_texto: texto.trim() });
+    if (!r.falhou) { setTexto(""); setNome(""); setAberto(false); onToast("Avaliação enviada"); }
+  };
+  const entrar = async () => {
+    const r = await rpc("anonima_listar", { p_senha: senhaAdmin });
+    if (!r.falhou) { setRespostas(r.data || []); setModo("admin"); }
+  };
+  const salvar = async () => {
+    const r = await rpc("anonima_salvar", { p_senha: senhaAdmin, p_pergunta: cfg.pergunta, p_minimo: minimo, p_liberada: cfg.liberada });
+    if (!r.falhou) onToast("Avaliação salva");
+  };
+
+  return (
+    <>
+      <button onClick={abrir} style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, textAlign: "left", background: "#1A1B1E", border: "1px solid #26272B", borderLeft: "4px solid #E4DE00", borderRadius: 14, padding: 16, marginBottom: 10, cursor: "pointer" }}>
+        <ClipboardList size={22} color="#E4DE00" />
+        <span style={{ flex: 1, fontFamily: "'Outfit', sans-serif", color: "#FFFFFF", fontSize: 16 }}>AVALIAÇÃO ANÔNIMA</span>
+        <ChevronRight size={17} color="#8E8F96" />
+      </button>
+      {aberto && (
+        <Sheet title="Avaliação anônima" onClose={() => setAberto(false)}>
+          {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginBottom: 10 }}>{erro}</div>}
+          {!cfg && !erro && <Spinner />}
+          {cfg && modo === "responder" && (
+            <>
+              {cfg.liberada ? (
+                <>
+                  <div style={{ color: "#F1EFE9", fontSize: 14, marginBottom: 6, whiteSpace: "pre-wrap" }}>{cfg.pergunta}</div>
+                  <div style={{ color: "#8E8F96", fontSize: 12, marginBottom: 12 }}>Os colegas não veem seu nome. Apenas o administrador sabe quem escreveu.</div>
+                  <Field label="Seu nome"><TextInput value={nome} onChange={(e) => setNome(e.target.value)} /></Field>
+                  <Field label="Sua resposta"><TextArea value={texto} onChange={(e) => setTexto(e.target.value)} style={{ minHeight: 120 }} /></Field>
+                  <div style={{ fontSize: 12, color: tamanho >= minimo ? "#4CAF6D" : "#8E8F96", marginBottom: 10 }}>{tamanho}/{minimo} caracteres no mínimo</div>
+                  <PrimaryButton onClick={enviar} disabled={!pode} style={{ width: "100%" }}>Enviar</PrimaryButton>
+                </>
+              ) : <EmptyState text="A avaliação está fechada no momento." />}
+              <GhostButton onClick={() => setModo("entrar")} style={{ width: "100%", marginTop: 12 }}><Lock size={14} /> Painel do admin</GhostButton>
+            </>
+          )}
+          {cfg && modo === "entrar" && (
+            <>
+              <Field label="Senha de admin"><TextInput type="password" value={senhaAdmin} onChange={(e) => setSenhaAdmin(e.target.value)} /></Field>
+              <PrimaryButton onClick={entrar} disabled={ocupado} style={{ width: "100%" }}>Entrar</PrimaryButton>
+            </>
+          )}
+          {cfg && modo === "admin" && (
+            <>
+              <Field label="Pergunta"><TextArea value={cfg.pergunta} onChange={(e) => setCfg({ ...cfg, pergunta: e.target.value })} /></Field>
+              <Field label="Mínimo de caracteres"><TextInput type="number" min="0" value={cfg.minimo} onChange={(e) => setCfg({ ...cfg, minimo: e.target.value })} /></Field>
+              <label style={{ display: "flex", gap: 8, color: "#F1EFE9", fontSize: 14, marginBottom: 12 }}>
+                <input type="checkbox" checked={!!cfg.liberada} onChange={(e) => setCfg({ ...cfg, liberada: e.target.checked })} /> Liberada para respostas
+              </label>
+              <PrimaryButton onClick={salvar} disabled={ocupado} style={{ width: "100%", marginBottom: 16 }}>Salvar</PrimaryButton>
+              <div style={{ color: "#E4DE00", fontSize: 13, marginBottom: 8 }}>Respostas ({respostas.length})</div>
+              {respostas.map((r) => (
+                <div key={r.id} style={{ border: "1px solid #2E2F34", borderRadius: 10, padding: 10, marginBottom: 8 }}>
+                  <div style={{ fontSize: 12, color: "#8E8F96" }}><b style={{ color: "#F1EFE9" }}>{r.nome}</b> · {formatarDataHora(r.criado_em)}</div>
+                  <div style={{ fontSize: 11.5, color: "#8E8F96", margin: "4px 0" }}>{r.pergunta}</div>
+                  <div style={{ fontSize: 13.5, color: "#F1EFE9", whiteSpace: "pre-wrap" }}>{r.texto}</div>
+                </div>
+              ))}
+            </>
+          )}
+        </Sheet>
+      )}
+    </>
+  );
+}
+
 function ExecutarTreinoSheet({ w, programacoes, biblioteca, salvando, onFechar, onConfirmar }) {
   const hojeChave = DIAS_SEMANA[(new Date().getDay() || 7) - 1];
   const [pasta, setPasta] = useState(null);
@@ -2420,6 +2536,7 @@ function ExecutarTreinoSheet({ w, programacoes, biblioteca, salvando, onFechar, 
       <div style={{ fontSize: 13, color: "#B9BABF", marginBottom: 14, lineHeight: 1.45 }}>
         <b style={{ color: "#F1EFE9" }}>{w.nome || "Treino"}</b>{w.codigo ? ` · #${w.codigo}` : ""}
       </div>
+      <TreinoFeito w={w} />
 
       {!pasta ? (
         <>
@@ -3023,7 +3140,7 @@ function tituloLegivel(t) {
 }
 const dataBonita = (d) => (/^\d{4}-\d{2}-\d{2}/.test(String(d || "")) ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : d);
 
-function WorkoutCard({ w, onEditar, onExcluir, onCompartilhar, onDuplicar, onExecutarHoje, onDesfazerExecucao, onFavoritar, onInserirResultado, onEditarResultado, onExcluirResultado, onCompartilharResultados, execucoes = [], expandido, onToggle, legendas, destaque, senha, protocolo }) {
+function WorkoutCard({ liberado, onDesbloquear, w, onEditar, onExcluir, onCompartilhar, onDuplicar, onExecutarHoje, onDesfazerExecucao, onFavoritar, onInserirResultado, onEditarResultado, onExcluirResultado, onCompartilharResultados, execucoes = [], expandido, onToggle, legendas, destaque, senha, protocolo }) {
   const tags = (w.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
   const coresBlocos = (w.blocos || []).map((b) => (b.nivel ? corDoNivel(b.nivel) : "#3A3B40"));
   const rotuloBloco = (b) => { const t = String(b.titulo || "").trim() || String(b.formato || "").trim(); return t.length > 22 ? `${t.slice(0, 21)}…` : t; };
@@ -3078,7 +3195,18 @@ function WorkoutCard({ w, onEditar, onExcluir, onCompartilhar, onDuplicar, onExe
         </div>
       </div>
 
-      {expandido && (
+      {expandido && !liberado && (
+        <div style={{ padding: "12px 16px 16px", borderTop: "1px solid #2E2F34" }}>
+          {(w.blocos || []).map((b, i) => (
+            <div key={b.id || i} style={{ fontSize: 13, color: "#B9BABF", marginBottom: 6 }}>
+              Workout {i + 1}{rotuloBloco(b) ? `: ${rotuloBloco(b)}` : ""}
+            </div>
+          ))}
+          <GhostButton onClick={onDesbloquear} style={{ width: "100%", marginTop: 8 }}><Lock size={14} /> Ver treino completo</GhostButton>
+        </div>
+      )}
+
+      {expandido && liberado && (
         <div style={{ padding: "0 16px 16px", borderTop: "1px solid #2E2F34" }}>
           <WorkoutDetalhes w={w} legendas={legendas} />
           {(w.resultados || []).length > 0 && (
@@ -3304,7 +3432,7 @@ function BannerDestaque({ banner, setBanner, senha }) {
               ))}
               <a
                 href={buildShareUrl(workoutDoBanner.id)}
-                onClick={(e) => { e.preventDefault(); window.location.hash = `/w/${workoutDoBanner.id}`; }}
+                onClick={(e) => { e.preventDefault(); pedir(() => { window.location.hash = `/w/${workoutDoBanner.id}`; }); }}
                 style={{ display: "inline-flex", alignItems: "center", gap: 5, marginTop: 2, color: "#E4DE00", fontSize: 12.5, fontWeight: 700, textDecoration: "none" }}
               >
                 <LinkIcon size={13} /> Ver treino completo
@@ -3420,6 +3548,7 @@ function WorkoutsTab({ legendas, setLegendas, onToast, senha, bannerWorkoutId })
   const [carregandoResultados, setCarregandoResultados] = useState(false);
   const debounceRef = useRef(null);
   const { pedir, Modal } = useSenhaGate(senha);
+  const liberado = useContext(SessaoContext).liberado();
 
   useEffect(() => { (async () => setProtocolos(await fetchProtocolos()))(); }, []);
   useEffect(() => {
@@ -3890,6 +4019,8 @@ function WorkoutsTab({ legendas, setLegendas, onToast, senha, bannerWorkoutId })
             <React.Fragment key={w.id}>
             <WorkoutCard
               w={w} expandido={expandidoId === w.id}
+              liberado={liberado}
+              onDesbloquear={() => pedir(() => setExpandidoId(w.id))}
               onToggle={() => setExpandidoId(expandidoId === w.id ? null : w.id)}
               onEditar={abrirEdicaoTreino}
               onDuplicar={duplicarTreino}
@@ -3906,7 +4037,7 @@ function WorkoutsTab({ legendas, setLegendas, onToast, senha, bannerWorkoutId })
               senha={senha}
               protocolo={protocolos.find((pr) => pr.id === w.protocoloId) || null}
             />
-            {buscaLocal && !modoResultados && <TrechosBusca trechos={trechosPorId[w.id]} palavras={buscaLocal.palavras} />}
+            {liberado && buscaLocal && !modoResultados && <TrechosBusca trechos={trechosPorId[w.id]} palavras={buscaLocal.palavras} />}
             </React.Fragment>
           ))}
           {!modoResultados && !filtrosAtivos && !buscaAtiva && modoTodos && workouts.length < total && (
@@ -5891,6 +6022,7 @@ function ProgramacaoSemanalTab({ senha, onToast }) {
         <PrimaryButton onClick={abrirNovo}><Plus size={15} /> Nova programação</PrimaryButton>
       </div>
       <div style={{ height: 12 }} />
+      {mesmaPasta(pastaAberta, PASTA_CT) && <AvaliacaoAnonimaCard onToast={onToast} />}
 
       <div style={{ position: "relative", marginBottom: 14 }}>
         <Search size={15} style={{ position: "absolute", left: 10, top: 12, color: "#8E8F96" }} />
@@ -9478,12 +9610,46 @@ function parseHashProtocoloId() {
   return m ? m[1] : null;
 }
 
+const parseHashSecao = () => {
+  const m = window.location.hash.match(/^#\/s\/(protocolos|workouts|programacao|biblioteca)$/);
+  return m ? m[1] : null;
+};
+
+// Barra no topo de cada seção: voltar à página principal e copiar o link da seção
+function BarraSecao({ aba, onHome, onToast }) {
+  const copiar = async () => {
+    const { origin, pathname } = window.location;
+    const ok = await copyToClipboard(`${origin}${pathname}#/s/${aba}`);
+    onToast(ok ? "Link da seção copiado" : "Não foi possível copiar");
+  };
+  return (
+    <div style={{ display: "flex", gap: 8, marginBottom: 14 }}>
+      <GhostButton onClick={onHome} style={{ flex: 1, padding: "8px 10px", fontSize: 13 }}><ArrowLeft size={14} /> Home</GhostButton>
+      <GhostButton onClick={copiar} style={{ flex: 1, padding: "8px 10px", fontSize: 13 }}><Share2 size={14} /> Compartilhar seção</GhostButton>
+    </div>
+  );
+}
+
+// Botão Home flutuante das páginas abertas por link
+function ComHome({ children, baixo = 16 }) {
+  return (
+    <>
+      {children}
+      <div style={{ height: 70, background: "#0A0A0A" }} />
+      <button onClick={() => { window.location.hash = ""; }} style={{
+        position: "fixed", right: 16, bottom: `calc(${baixo}px + env(safe-area-inset-bottom, 0px))`, zIndex: 40,
+        background: "#E4DE00", color: "#0A0A0A", border: "none", borderRadius: 999, padding: "12px 18px",
+        fontWeight: 800, fontSize: 13, cursor: "pointer",
+      }}>Home</button>
+    </>
+  );
+}
+
 function BarraAbas({ abas, aba, setAba, senha }) {
   const { pedir, Modal } = useSenhaGate(senha);
-  // A Biblioteca só abre depois de digitar a senha (fica liberado por 5 min)
+  // A Biblioteca abre para todos; só os links dos exercícios pedem senha
   const escolher = (id) => {
-    if (id === "biblioteca" && aba !== "biblioteca") pedir(() => setAba(id));
-    else setAba(id);
+    setAba(id);
   };
   return (
     <>
@@ -9510,7 +9676,7 @@ function BarraAbas({ abas, aba, setAba, senha }) {
 }
 
 export default function App() {
-  const [aba, setAba] = useState("protocolos");
+  const [aba, setAba] = useState(parseHashSecao() || "protocolos");
   const [carregando, setCarregando] = useState(true);
   const [exercicios, setExercicios] = useState([]);
   const [legendas, setLegendas] = useState({});
@@ -9555,6 +9721,8 @@ export default function App() {
       setViewHybrid(parseHashHybrid());
       setViewNoticiaId(parseHashNoticiaId());
       setViewCT(parseHashCT());
+      const secao = parseHashSecao();
+      if (secao) setAba(secao);
     };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -9576,20 +9744,27 @@ export default function App() {
     })();
   }, [viewHybrid]);
 
-  if (SOMENTE_HYBRID || viewHybrid) return <HybridCantil />;
-  if (viewResultados) return <ViewOnlyResultados id={viewResultados.id} resId={viewResultados.resId} legendas={legendas} />;
-  if (viewAvaliacao) return <AvaliacaoPage onVoltar={() => { window.location.hash = ""; setViewAvaliacao(false); }} />;
-  if (viewOnlyId) return <ProtocoloViewerProvider><ViewOnlyWorkout id={viewOnlyId} legendas={legendas} /></ProtocoloViewerProvider>;
-  if (viewCT) return <ViewOnlyCT onVoltar={() => { window.location.hash = ""; setViewCT(false); }} />;
-  if (viewNoticiaId) return <ViewOnlyNoticia id={viewNoticiaId} onVoltar={() => { window.location.hash = ""; setViewNoticiaId(null); }} />;
+  if (SOMENTE_HYBRID) return <HybridCantil />;
+  if (viewHybrid) return <ComHome baixo={90}><HybridCantil /></ComHome>;
+  if (viewResultados) return <ComHome><ViewOnlyResultados id={viewResultados.id} resId={viewResultados.resId} legendas={legendas} /></ComHome>;
+  if (viewAvaliacao) return <ComHome><AvaliacaoPage onVoltar={() => { window.location.hash = ""; setViewAvaliacao(false); }} /></ComHome>;
+  if (viewOnlyId) return <ComHome><ProtocoloViewerProvider><ViewOnlyWorkout id={viewOnlyId} legendas={legendas} /></ProtocoloViewerProvider></ComHome>;
+  if (viewCT) return <ComHome><ViewOnlyCT onVoltar={() => { window.location.hash = ""; setViewCT(false); }} /></ComHome>;
+  if (viewNoticiaId) return <ComHome><ViewOnlyNoticia id={viewNoticiaId} onVoltar={() => { window.location.hash = ""; setViewNoticiaId(null); }} /></ComHome>;
   if (viewOnlyProtocoloId) {
     return (
-      <ViewOnlyProtocolo
+      <ComHome><ViewOnlyProtocolo
         id={viewOnlyProtocoloId}
         onVoltar={() => { window.location.hash = ""; setViewOnlyProtocoloId(null); }}
-      />
+      /></ComHome>
     );
   }
+
+  const irHome = () => {
+    window.history.replaceState(null, "", window.location.pathname + window.location.search);
+    setAba("protocolos");
+    window.scrollTo(0, 0);
+  };
 
   const abas = [
     { id: "protocolos", label: "Protocolos", icon: BookOpen },
@@ -9622,6 +9797,7 @@ export default function App() {
       <div style={{ padding: "16px 16px 90px", maxWidth: 640, margin: "0 auto" }}>
         {carregando ? <Spinner /> : (
           <>
+            <BarraSecao aba={aba} onHome={irHome} onToast={mostrarToast} />
             {aba === "biblioteca" && <BibliotecaTab exercicios={exercicios} recarregar={recarregarExercicios} senha={senha} />}
             {aba === "workouts" && (
               <>
