@@ -2418,6 +2418,12 @@ function AvaliacaoAnonimaCard({ onToast }) {
     if (!r.falhou) onToast("Avaliação salva");
   };
 
+  const excluir = async (id) => {
+    if (!window.confirm("Excluir esta avaliação? Essa ação não pode ser desfeita.")) return;
+    const r = await rpc("anonima_excluir", { p_senha: senhaAdmin, p_id: id });
+    if (!r.falhou) { setRespostas((l) => l.filter((x) => x.id !== id)); onToast("Avaliação excluída"); }
+  };
+
   return (
     <>
       <button onClick={abrir} style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, textAlign: "left", background: "#1A1B1E", border: "1px solid #26272B", borderLeft: "4px solid #E4DE00", borderRadius: 14, padding: 16, marginBottom: 10, cursor: "pointer" }}>
@@ -2464,6 +2470,7 @@ function AvaliacaoAnonimaCard({ onToast }) {
                   <div style={{ fontSize: 12, color: "#8E8F96" }}><b style={{ color: "#F1EFE9" }}>{r.nome}</b> · {formatarDataHora(r.criado_em)}</div>
                   <div style={{ fontSize: 11.5, color: "#8E8F96", margin: "4px 0" }}>{r.pergunta}</div>
                   <div style={{ fontSize: 13.5, color: "#F1EFE9", whiteSpace: "pre-wrap" }}>{r.texto}</div>
+                  <GhostButton onClick={() => excluir(r.id)} disabled={ocupado} style={{ marginTop: 8, padding: "6px 12px", fontSize: 12, color: "#E6483F" }}><Trash2 size={13} /> Excluir</GhostButton>
                 </div>
               ))}
             </>
