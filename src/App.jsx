@@ -4968,11 +4968,12 @@ function ProgramacaoForm({ inicial, biblioteca, objetivoSugerido, onSalvar, onCa
         const aberto = !!expandidos[d.dia];
         const ocultos = !aberto && lista.length > LIMITE_VISIVEL ? lista.length - LIMITE_VISIVEL : 0;
         return (
-          <div key={d.dia} style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 10, padding: 12, marginBottom: 10 }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: lista.length ? 8 : 2 }}>
-              <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 13, color: "#E4DE00", letterSpacing: "0.06em", textTransform: "uppercase" }}>{NOMES_DIA[d.dia]}</span>
-              {lista.length > 0 && <span style={{ fontSize: 11, color: "#8E8F96" }}>{lista.length} exercício{lista.length > 1 ? "s" : ""}</span>}
-            </div>
+          <details key={d.dia} style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 12, padding: "0 12px", marginBottom: 8 }}>
+            <summary style={{ cursor: "pointer", padding: "14px 0", color: "#8E8F96", fontSize: 12.5 }}>
+              <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 15, color: "#F1EFE9", textTransform: "uppercase", marginLeft: 4 }}>{NOMES_DIA[d.dia]}</span>
+              <span style={{ marginLeft: 8 }}>{lista.length ? `${lista.length} exercício${lista.length > 1 ? "s" : ""}` : previsaoDoDia(d).length ? "só previsão" : "vazio"}</span>
+              {lista.length > 0 && <span style={{ color: "#4CAF6D", marginLeft: 6 }}>✓</span>}
+            </summary>
             {(() => {
               // Aptidão primeiro, exercícios dentro dela (os exercícios continuam salvos com a aptidão de cada um)
               const mapa = new Map();
@@ -4988,8 +4989,8 @@ function ProgramacaoForm({ inicial, biblioteca, objetivoSugerido, onSalvar, onCa
               return (
                 <>
                   {grupos.map((g) => (
-                    <div key={normalizarTexto(g.apt) || "sem-aptidao"} style={{ background: "#212226", border: "1px solid #34353B", borderLeft: "4px solid #E4DE00", borderRadius: 10, padding: "10px 10px 8px", marginBottom: 8 }}>
-                      <div style={{ fontSize: 10.5, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.08em", marginBottom: 6 }}>
+                    <div key={normalizarTexto(g.apt) || "sem-aptidao"} style={{ background: "#212226", border: "1px solid #34353B", borderRadius: 10, padding: "10px 10px 8px", marginBottom: 8 }}>
+                      <div style={{ fontSize: 10.5, fontWeight: 800, color: "#B9BABF", letterSpacing: "0.08em", marginBottom: 6 }}>
                         APTIDÃO DESENVOLVIDA{g.itens.length > 0 && <span style={{ color: "#8E8F96" }}> · {g.itens.length} exercício{g.itens.length > 1 ? "s" : ""}</span>}
                       </div>
                       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
@@ -5028,7 +5029,7 @@ function ProgramacaoForm({ inicial, biblioteca, objetivoSugerido, onSalvar, onCa
                       />
                     </div>
                   ))}
-                  <button type="button" onClick={() => setAptMenu({ ...aptMenu, [d.dia]: !menuAberto })} style={{ width: "100%", cursor: "pointer", background: "none", border: "1px dashed #E4DE0088", color: "#E4DE00", borderRadius: 10, padding: "10px 12px", fontSize: 13.5, fontWeight: 800 }}>
+                  <button type="button" onClick={() => setAptMenu({ ...aptMenu, [d.dia]: !menuAberto })} style={{ width: "100%", cursor: "pointer", background: "#2A2B30", border: "none", color: "#F1EFE9", borderRadius: 10, padding: "10px 12px", fontSize: 13.5, fontWeight: 800 }}>
                     {menuAberto ? "Fechar" : grupos.length ? "+ Adicionar outra aptidão" : "+ Escolher a aptidão do dia"}
                   </button>
                   {menuAberto && (
@@ -5036,7 +5037,7 @@ function ProgramacaoForm({ inicial, biblioteca, objetivoSugerido, onSalvar, onCa
                       {APTIDOES.filter((x) => !presentes.has(normalizarTexto(x))).map((apt) => (
                         <button type="button" key={apt} onClick={() => criarGrupo(i, apt)} style={{ cursor: "pointer", borderRadius: 999, padding: "7px 12px", fontSize: 13, fontWeight: 600, background: "#212226", color: "#E6E4DE", border: "1px solid #3A3B40" }}>{apt}</button>
                       ))}
-                      <button type="button" onClick={() => { const t = window.prompt("Nome da aptidão:"); if (t && t.trim()) criarGrupo(i, t.trim()); }} style={{ cursor: "pointer", borderRadius: 999, padding: "7px 12px", fontSize: 13, fontWeight: 600, background: "none", color: "#B9BABF", border: "1px dashed #3A3B40" }}>✎ Outra…</button>
+                      <button type="button" onClick={() => { const t = window.prompt("Nome da aptidão:"); if (t && t.trim()) criarGrupo(i, t.trim()); }} style={{ cursor: "pointer", borderRadius: 999, padding: "7px 12px", fontSize: 13, fontWeight: 600, background: "none", color: "#B9BABF", border: "1px solid #3A3B40" }}>✎ Outra…</button>
                     </div>
                   )}
                 </>
@@ -5049,11 +5050,11 @@ function ProgramacaoForm({ inicial, biblioteca, objetivoSugerido, onSalvar, onCa
               const aberta = !!previsaoAberta[d.dia];
               const lista2 = [...APTIDOES.filter((x) => x !== "Aquecimento"), ...prev.filter((x) => !APTIDOES.includes(x))];
               return (
-                <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px dashed #33343A" }}>
+                <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid #33343A" }}>
                   <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
                     <span style={{ fontSize: 11, fontWeight: 800, color: "#8E8F96", letterSpacing: "0.08em" }}>PREVISÃO</span>
                     {prev.map((p) => (
-                      <span key={p} onClick={() => alternarPrevisao(i, p)} style={{ display: "inline-flex", alignItems: "center", gap: 5, border: "1px dashed #E4DE00", color: "#E4DE00", borderRadius: 999, padding: "4px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
+                      <span key={p} onClick={() => alternarPrevisao(i, p)} style={{ display: "inline-flex", alignItems: "center", gap: 5, border: "none", background: "#33343A", color: "#F1EFE9", borderRadius: 999, padding: "4px 10px", fontSize: 12, fontWeight: 700, cursor: "pointer" }}>
                         {p} <X size={11} />
                       </span>
                     ))}
@@ -5069,18 +5070,19 @@ function ProgramacaoForm({ inicial, biblioteca, objetivoSugerido, onSalvar, onCa
                           <button type="button" key={apt} onClick={() => alternarPrevisao(i, apt)} style={{ cursor: "pointer", borderRadius: 999, padding: "6px 11px", fontSize: 12.5, fontWeight: ativo ? 800 : 600, background: ativo ? "#E4DE00" : "#212226", color: ativo ? "#0A0A0A" : "#D0D1D6", border: `1px solid ${ativo ? "#E4DE00" : "#3A3B40"}` }}>{apt}</button>
                         );
                       })}
-                      <button type="button" onClick={() => { const t = window.prompt("Digite a aptidão prevista:"); if (t && t.trim() && !prev.includes(t.trim())) alternarPrevisao(i, t.trim()); }} style={{ cursor: "pointer", borderRadius: 999, padding: "6px 11px", fontSize: 12.5, fontWeight: 600, background: "none", color: "#B9BABF", border: "1px dashed #3A3B40" }}>✎ Outra…</button>
+                      <button type="button" onClick={() => { const t = window.prompt("Digite a aptidão prevista:"); if (t && t.trim() && !prev.includes(t.trim())) alternarPrevisao(i, t.trim()); }} style={{ cursor: "pointer", borderRadius: 999, padding: "6px 11px", fontSize: 12.5, fontWeight: 600, background: "none", color: "#B9BABF", border: "1px solid #3A3B40" }}>✎ Outra…</button>
                     </div>
                   )}
                 </div>
               );
             })()}
-          </div>
+          <div style={{ height: 12 }} />
+          </details>
         );
       })}
 
       {Object.keys(resumoPrevisao).length > 0 && (
-        <div style={{ background: "#1C1D20", border: "1px dashed #E4DE0066", borderRadius: 10, padding: "10px 12px", marginBottom: 12 }}>
+        <div style={{ background: "#1C1D20", border: "1px solid #E4DE0066", borderRadius: 10, padding: "10px 12px", marginBottom: 12 }}>
           <div style={{ fontSize: 11, fontWeight: 800, color: "#E4DE00", letterSpacing: "0.08em", marginBottom: 6 }}>PREVISÃO DA SEMANA (não entra nos gráficos)</div>
           <div style={{ fontSize: 13, color: "#E6E4DE", lineHeight: 1.6 }}>
             {Object.entries(resumoPrevisao).sort((x, y) => y[1] - x[1]).map(([k, n]) => `${k} ${n}×`).join("  ·  ")}
@@ -5211,11 +5213,13 @@ function ProgramacaoCard({ item, livre = false, expandido, onToggle, onEditar, o
           )}
           <div style={{ marginTop: 6 }}>
             {diasComConteudo.map((d, idx) => (
-              <div key={d.dia} style={{ display: "grid", gridTemplateColumns: "44px 1fr", gap: 10, padding: "12px 0", borderTop: idx === 0 ? "none" : "1px solid #26272B" }}>
-                <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 13, color: "#E4DE00", letterSpacing: "0.06em", paddingTop: 1 }}>
-                  {String(NOMES_DIA[d.dia] || "").slice(0, 3).toUpperCase()}
-                </div>
-                <div style={{ minWidth: 0 }}>
+              <details key={d.dia} style={{ borderTop: idx === 0 ? "none" : "1px solid #26272B" }}>
+                <summary style={{ cursor: "pointer", padding: "13px 0", fontSize: 12.5, color: "#8E8F96" }}>
+                  <span style={{ fontFamily: "'Outfit', sans-serif", fontSize: 13, color: "#E4DE00", marginLeft: 4 }}>{String(NOMES_DIA[d.dia] || "").slice(0, 3).toUpperCase()}</span>
+                  <span style={{ marginLeft: 8 }}>{exerciciosDoDia(d).length} exercício(s)</span>
+                  {treinosDoDia(d).length > 0 && <span style={{ color: "#4CAF6D", marginLeft: 8, fontWeight: 700 }}>✓ Treino executado</span>}
+                </summary>
+                <div style={{ minWidth: 0, paddingBottom: 12 }}>
                   {previsaoDoDia(d).length > 0 && (
                     <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                       {previsaoDoDia(d).map((pv) => <span key={pv} title="Previsto" style={{ border: "1px dashed #4A4B52", color: "#C9CAD0", borderRadius: 8, padding: "3px 9px", fontSize: 12, fontWeight: 600 }}>{pv}</span>)}
@@ -5233,7 +5237,7 @@ function ProgramacaoCard({ item, livre = false, expandido, onToggle, onEditar, o
                     </div>
                   ))}
                 </div>
-              </div>
+              </details>
             ))}
           </div>
           <div style={{ display: "flex", gap: 10, marginTop: 18 }}>
@@ -5532,19 +5536,6 @@ function GraficosProgramacao({ programacoes, biblioteca = [], senha, onProgramac
   return (
     <>
       <GraficoRanking
-        titulo="EXERCÍCIOS MAIS UTILIZADOS"
-        ajuda="Quantas vezes cada exercício apareceu nas programações. Veja tudo junto ou escolha um mês."
-        eventos={evExercicios}
-        unidade="exercícios"
-        leitura={leitura}
-        tipo="exercicio"
-        ajustes={ajustes}
-        onAjustar={ajustar}
-        onDesfazer={desfazer}
-        onCorrigir={corrigir}
-        ocultos={ocultosEx}
-      />
-      <GraficoRanking
         titulo="APTIDÃO MAIS DESENVOLVIDA"
         ajuda="Em quantos dias cada aptidão foi trabalhada. Vários exercícios da mesma aptidão no mesmo dia contam 1 vez só."
         eventos={evAptidoes}
@@ -5556,6 +5547,19 @@ function GraficosProgramacao({ programacoes, biblioteca = [], senha, onProgramac
         onDesfazer={desfazer}
         onCorrigir={corrigir}
         ocultos={ocultosAp}
+      />
+      <GraficoRanking
+        titulo="EXERCÍCIOS MAIS UTILIZADOS"
+        ajuda="Quantas vezes cada exercício apareceu nas programações. Veja tudo junto ou escolha um mês."
+        eventos={evExercicios}
+        unidade="exercícios"
+        leitura={leitura}
+        tipo="exercicio"
+        ajustes={ajustes}
+        onAjustar={ajustar}
+        onDesfazer={desfazer}
+        onCorrigir={corrigir}
+        ocultos={ocultosEx}
       />
       {Modal}
     </>
