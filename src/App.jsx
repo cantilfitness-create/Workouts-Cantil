@@ -3143,21 +3143,24 @@ function tituloLegivel(t) {
 const dataBonita = (d) => (/^\d{4}-\d{2}-\d{2}/.test(String(d || "")) ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : d);
 
 // Desafio com prazo: treino com "15 Dias" (ou outro número) no nome, contando a partir da data dele
+let INICIOS_DESAFIO = {}; // treino → dia em que a contagem foi iniciada (Supabase)
 function prazoDoTreino(w) {
   const m = String(w.nome || "").match(/(\d{1,3})\s*dias\b/i);
-  const inicio = m && w.data ? parseDataLocal(w.data) : null;
+  const marcado = INICIOS_DESAFIO[w.id];
+  const inicio = m && marcado ? parseDataLocal(marcado) : null;
   const dias = m ? Number(m[1]) : 0;
-  if (!inicio || dias < 2) return null;
+  if (!m || dias < 2) return null;
+  if (!inicio) return { ordem: 1, rotulo: `Aguardando início · dura ${dias} dias` };
   const hoje = new Date();
   hoje.setHours(0, 0, 0, 0);
   inicio.setHours(0, 0, 0, 0);
   const n = Math.round((hoje - inicio) / 86400000);
-  if (n < 0) return { ordem: 1, rotulo: `Começa em ${-n} dia${n < -1 ? "s" : ""} · dura ${dias} dias` };
-  if (n < dias) return { ordem: 0, rotulo: `Em andamento · dia ${n + 1} de ${dias}` };
-  return { ordem: 2, rotulo: `Encerrado · ${dias} dias` };
+  if (n < 0) return { ordem: 1, iniciado: true, rotulo: `Começa em ${-n} dia(s) · dura ${dias} dias` };
+  if (n < dias) return { ordem: 0, iniciado: true, rotulo: `Em andamento · dia ${n + 1} de ${dias}` };
+  return { ordem: 2, iniciado: true, rotulo: `Encerrado · ${dias} dias` };
 }
 
-function WorkoutCard({ liberado, onDesbloquear, w, onEditar, onExcluir, onCompartilhar, onDuplicar, onExecutarHoje, onDesfazerExecucao, onFavoritar, onInserirResultado, onEditarResultado, onExcluirResultado, onCompartilharResultados, execucoes = [], expandido, onToggle, legendas, destaque, senha, protocolo }) {
+function WorkoutCard({ onContagem, liberado, onDesbloquear, w, onEditar, onExcluir, onCompartilhar, onDuplicar, onExecutarHoje, onDesfazerExecucao, onFavoritar, onInserirResultado, onEditarResultado, onExcluirResultado, onCompartilharResultados, execucoes = [], expandido, onToggle, legendas, destaque, senha, protocolo }) {
   const tags = (w.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
   const coresBlocos = (w.blocos || []).map((b) => (b.nivel ? corDoNivel(b.nivel) : "#3A3B40"));
   const rotuloBloco = (b) => { const t = String(b.titulo || "").trim() || String(b.formato || "").trim(); return t.length > 22 ? `${t.slice(0, 21)}…` : t; };
@@ -3190,6 +3193,11 @@ function WorkoutCard({ liberado, onDesbloquear, w, onEditar, onExcluir, onCompar
           <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 18, lineHeight: 1.2, color: "#FFFFFF", marginTop: 5, wordBreak: "break-word" }}>{tituloLegivel(w.nome) || "Treino sem nome"}</div>
           {prazoDoTreino(w) && (
             <div style={{ fontSize: 11.5, fontWeight: 700, marginTop: 6, color: prazoDoTreino(w).ordem === 0 ? "#4CAF6D" : "#8E8F96" }}>{prazoDoTreino(w).rotulo}</div>
+          )}
+          {prazoDoTreino(w) && (
+            <button type="button" onClick={(e) => { e.stopPropagation(); onContagem(w, !prazoDoTreino(w).iniciado); }} style={{ marginTop: 8, background: prazoDoTreino(w).iniciado ? "none" : "#E4DE00", color: prazoDoTreino(w).iniciado ? "#B9BABF" : "#0A0A0A", border: "1px solid #3A3B40", borderRadius: 999, padding: "6px 14px", fontSize: 12, fontWeight: 800, cursor: "pointer" }}>
+              {prazoDoTreino(w).iniciado ? "Zerar contagem" : "▶ Iniciar contagem"}
+            </button>
           )}
           {((w.blocos || []).some((b) => b.nivel) || protocolo) && (
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 12px", marginTop: 9 }}>
@@ -3556,6 +3564,13 @@ function WorkoutsTab({ legendas, setLegendas, onToast, senha, bannerWorkoutId })
   const [treinoDestaque, setTreinoDestaque] = useState(null);
   const [soFavoritos, setSoFavoritos] = useState(false);
   const [soDesafios, setSoDesafios] = useState(false);
+  const [inicios, setInicios] = useState({});
+  INICIOS_DESAFIO = inicios;
+  useEffect(() => {
+    supabase.from("desafio_inicio").select("treino_id, inicio").then(({ data }) => {
+      if (data) setInicios(Object.fromEntries(data.map((r) => [r.treino_id, r.inicio])));
+    });
+  }, []);
   const [filtrosAbertos, setFiltrosAbertos] = useState(false);
   const [filtroProtocolo, setFiltroProtocolo] = useState(""); // "" = todos | "__sem__" | id do protocolo
   const [filtroNivelTreino, setFiltroNivelTreino] = useState("");
@@ -4052,6 +4067,13 @@ function WorkoutsTab({ legendas, setLegendas, onToast, senha, bannerWorkoutId })
             <WorkoutCard
               w={w} expandido={expandidoId === w.id}
               liberado={liberado}
+              onContagem={(treino, iniciar) => pedir(async () => {
+                if (!iniciar && !window.confirm("Zerar a contagem deste desafio?")) return;
+                const dia = iniciar ? dataISOLocal(new Date()) : null;
+                const { error } = await supabase.rpc("desafio_marcar", { p_senha: senha, p_treino: String(treino.id), p_inicio: dia });
+                if (error) { window.alert("Não consegui salvar. Rode o desafios.sql no Supabase. " + error.message); return; }
+                setInicios((prev) => ({ ...prev, [treino.id]: dia }));
+              })}
               onDesbloquear={() => pedir(() => setExpandidoId(w.id))}
               onToggle={() => setExpandidoId(expandidoId === w.id ? null : w.id)}
               onEditar={abrirEdicaoTreino}
