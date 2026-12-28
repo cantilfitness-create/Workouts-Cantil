@@ -159,18 +159,11 @@ function IconeProtocolo({ id, size = 44 }) {
 
 // Semana do ano (padrão ISO: começa na segunda). Renova sozinho a cada ano.
 function semanaDoAno(entrada) {
-  const data = entrada ? new Date(entrada) : new Date();
-  const d = new Date(Date.UTC(data.getFullYear(), data.getMonth(), data.getDate()));
-  const dia = d.getUTCDay() || 7;
-  d.setUTCDate(d.getUTCDate() + 4 - dia);
-  const ano = d.getUTCFullYear();
-  const inicio = new Date(Date.UTC(ano, 0, 1));
-  const semana = Math.ceil(((d - inicio) / 86400000 + 1) / 7);
-  const ult = new Date(Date.UTC(ano, 11, 28));
-  const diaUlt = ult.getUTCDay() || 7;
-  ult.setUTCDate(ult.getUTCDate() + 4 - diaUlt);
-  const total = Math.ceil(((ult - inicio) / 86400000 + 1) / 7);
-  return { semana, total, ano };
+  const data = typeof entrada === "string" && entrada.length === 10 ? new Date(entrada + "T12:00:00") : entrada ? new Date(entrada) : new Date();
+  const ano = data.getFullYear();
+  const recuo = (new Date(ano, 0, 1).getDay() + 6) % 7; // semanas começam na segunda
+  const numero = (m, d) => Math.floor(((Date.UTC(ano, m, d) - Date.UTC(ano, 0, 1)) / 86400000 + recuo) / 7) + 1;
+  return { semana: numero(data.getMonth(), data.getDate()), total: numero(11, 31), ano };
 }
 
 /* ---------------------------- datas da programação ---------------------------- */
@@ -1263,7 +1256,7 @@ function Spinner({ label = "Carregando..." }) {
 
 /* ---------------------------- proteção por senha (reutilizável) ---------------------------- */
 
-const DURACAO_SESSAO_MS = 5 * 60 * 1000;
+const DURACAO_SESSAO_MS = 30 * 60 * 1000;
 const SessaoContext = React.createContext({ liberado: () => false, estender: () => {} });
 // Guarda só o horário limite (nunca a senha) para sobreviver a um recarregamento da página
 const CHAVE_DESBLOQUEIO = "cantil_desbloqueio_ate";
@@ -2378,8 +2371,9 @@ function TreinoFeito({ w }) {
 }
 
 // Avaliação anônima: os colegas não veem nomes; só o admin (senha conferida no banco)
-function AvaliacaoAnonimaCard({ onToast }) {
+function AvaliacaoAnonimaCard({ onToast, direto = false }) {
   const [aberto, setAberto] = useState(false);
+  useEffect(() => { if (direto) abrir(); }, []);
   const [cfg, setCfg] = useState(null);
   const [erro, setErro] = useState("");
   const [nome, setNome] = useState("");
@@ -2403,7 +2397,7 @@ function AvaliacaoAnonimaCard({ onToast }) {
   };
   const minimo = cfg ? Number(cfg.minimo) || 0 : 0;
   const tamanho = texto.trim().length;
-  const pode = nome.trim() && tamanho >= Math.max(minimo, 1) && !ocupado;
+  const pode = tamanho >= Math.max(minimo, 1) && !ocupado;
 
   const enviar = async () => {
     const r = await rpc("anonima_enviar", { p_nome: nome.trim(), p_texto: texto.trim() });
@@ -2426,10 +2420,10 @@ function AvaliacaoAnonimaCard({ onToast }) {
 
   return (
     <>
-      <button onClick={abrir} style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, textAlign: "left", background: "#1A1B1E", border: "1px solid #26272B", borderLeft: "4px solid #E4DE00", borderRadius: 14, padding: 16, marginBottom: 10, cursor: "pointer" }}>
-        <ClipboardList size={22} color="#E4DE00" />
-        <span style={{ flex: 1, fontFamily: "'Outfit', sans-serif", color: "#FFFFFF", fontSize: 16 }}>AVALIAÇÃO ANÔNIMA</span>
-        <ChevronRight size={17} color="#8E8F96" />
+      <button onClick={abrir} style={{ width: "100%", display: "flex", alignItems: "center", gap: 12, textAlign: "left", background: "#E4DE00", border: "none", borderRadius: 14, padding: "18px 16px", marginBottom: 12, cursor: "pointer" }}>
+        <ClipboardList size={26} color="#0A0A0A" />
+        <span style={{ flex: 1, fontFamily: "'Outfit', sans-serif", fontWeight: 800, color: "#0A0A0A", fontSize: 16, lineHeight: 1.3 }}>Clique aqui e faça sua avaliação anônima do CT</span>
+        <ChevronRight size={20} color="#0A0A0A" />
       </button>
       {aberto && (
         <Sheet title="Avaliação anônima" onClose={() => setAberto(false)}>
@@ -2440,8 +2434,8 @@ function AvaliacaoAnonimaCard({ onToast }) {
               {cfg.liberada ? (
                 <>
                   <div style={{ color: "#F1EFE9", fontSize: 14, marginBottom: 6, whiteSpace: "pre-wrap" }}>{cfg.pergunta}</div>
-                  <div style={{ color: "#8E8F96", fontSize: 12, marginBottom: 12 }}>Os colegas não veem seu nome. Apenas o administrador sabe quem escreveu.</div>
-                  <Field label="Seu nome"><TextInput value={nome} onChange={(e) => setNome(e.target.value)} /></Field>
+                  <div style={{ color: "#8E8F96", fontSize: 12, marginBottom: 12 }}>O nome é opcional. Se você escrever, apenas o administrador vai ver.</div>
+                  <Field label="Seu nome (opcional)"><TextInput value={nome} onChange={(e) => setNome(e.target.value)} /></Field>
                   <Field label="Sua resposta"><TextArea value={texto} onChange={(e) => setTexto(e.target.value)} style={{ minHeight: 120 }} /></Field>
                   <div style={{ fontSize: 12, color: tamanho >= minimo ? "#4CAF6D" : "#8E8F96", marginBottom: 10 }}>{tamanho}/{minimo} caracteres no mínimo</div>
                   <PrimaryButton onClick={enviar} disabled={!pode} style={{ width: "100%" }}>Enviar</PrimaryButton>
@@ -2463,7 +2457,8 @@ function AvaliacaoAnonimaCard({ onToast }) {
               <label style={{ display: "flex", gap: 8, color: "#F1EFE9", fontSize: 14, marginBottom: 12 }}>
                 <input type="checkbox" checked={!!cfg.liberada} onChange={(e) => setCfg({ ...cfg, liberada: e.target.checked })} /> Liberada para respostas
               </label>
-              <PrimaryButton onClick={salvar} disabled={ocupado} style={{ width: "100%", marginBottom: 16 }}>Salvar</PrimaryButton>
+              <PrimaryButton onClick={salvar} disabled={ocupado} style={{ width: "100%", marginBottom: 8 }}>Salvar</PrimaryButton>
+              <GhostButton onClick={async () => { const ok = await copyToClipboard(`${window.location.origin}${window.location.pathname}#/anonima`); onToast(ok ? "Link copiado" : "Não foi possível copiar"); }} style={{ width: "100%", marginBottom: 16 }}><Share2 size={14} /> Copiar link da avaliação</GhostButton>
               <div style={{ color: "#E4DE00", fontSize: 13, marginBottom: 8 }}>Respostas ({respostas.length})</div>
               {respostas.map((r) => (
                 <div key={r.id} style={{ border: "1px solid #2E2F34", borderRadius: 10, padding: 10, marginBottom: 8 }}>
@@ -3147,6 +3142,21 @@ function tituloLegivel(t) {
 }
 const dataBonita = (d) => (/^\d{4}-\d{2}-\d{2}/.test(String(d || "")) ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : d);
 
+// Desafio com prazo: treino com "15 Dias" (ou outro número) no nome, contando a partir da data dele
+function prazoDoTreino(w) {
+  const m = String(w.nome || "").match(/(\d{1,3})\s*dias\b/i);
+  const inicio = m && w.data ? parseDataLocal(w.data) : null;
+  const dias = m ? Number(m[1]) : 0;
+  if (!inicio || dias < 2) return null;
+  const hoje = new Date();
+  hoje.setHours(0, 0, 0, 0);
+  inicio.setHours(0, 0, 0, 0);
+  const n = Math.round((hoje - inicio) / 86400000);
+  if (n < 0) return { ordem: 1, rotulo: `Começa em ${-n} dia${n < -1 ? "s" : ""} · dura ${dias} dias` };
+  if (n < dias) return { ordem: 0, rotulo: `Em andamento · dia ${n + 1} de ${dias}` };
+  return { ordem: 2, rotulo: `Encerrado · ${dias} dias` };
+}
+
 function WorkoutCard({ liberado, onDesbloquear, w, onEditar, onExcluir, onCompartilhar, onDuplicar, onExecutarHoje, onDesfazerExecucao, onFavoritar, onInserirResultado, onEditarResultado, onExcluirResultado, onCompartilharResultados, execucoes = [], expandido, onToggle, legendas, destaque, senha, protocolo }) {
   const tags = (w.tags || "").split(",").map((t) => t.trim()).filter(Boolean);
   const coresBlocos = (w.blocos || []).map((b) => (b.nivel ? corDoNivel(b.nivel) : "#3A3B40"));
@@ -3178,6 +3188,9 @@ function WorkoutCard({ liberado, onDesbloquear, w, onEditar, onExcluir, onCompar
             {w.codigo && <span style={{ fontFamily: "'JetBrains Mono', monospace", fontSize: 11, color: "#6F7076" }}>#{w.codigo}</span>}
           </div>
           <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 18, lineHeight: 1.2, color: "#FFFFFF", marginTop: 5, wordBreak: "break-word" }}>{tituloLegivel(w.nome) || "Treino sem nome"}</div>
+          {prazoDoTreino(w) && (
+            <div style={{ fontSize: 11.5, fontWeight: 700, marginTop: 6, color: prazoDoTreino(w).ordem === 0 ? "#4CAF6D" : "#8E8F96" }}>{prazoDoTreino(w).rotulo}</div>
+          )}
           {((w.blocos || []).some((b) => b.nivel) || protocolo) && (
             <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: "6px 12px", marginTop: 9 }}>
               {(w.blocos || []).map((b) => b.nivel ? (
@@ -3542,6 +3555,7 @@ function WorkoutsTab({ legendas, setLegendas, onToast, senha, bannerWorkoutId })
   const [protocolos, setProtocolos] = useState([]);
   const [treinoDestaque, setTreinoDestaque] = useState(null);
   const [soFavoritos, setSoFavoritos] = useState(false);
+  const [soDesafios, setSoDesafios] = useState(false);
   const [filtrosAbertos, setFiltrosAbertos] = useState(false);
   const [filtroProtocolo, setFiltroProtocolo] = useState(""); // "" = todos | "__sem__" | id do protocolo
   const [filtroNivelTreino, setFiltroNivelTreino] = useState("");
@@ -3549,7 +3563,7 @@ function WorkoutsTab({ legendas, setLegendas, onToast, senha, bannerWorkoutId })
   const [todosTreinos, setTodosTreinos] = useState([]);
   const [todosCarregados, setTodosCarregados] = useState(false);
   const [carregandoTodos, setCarregandoTodos] = useState(false);
-  const filtrosAtivos = !!(soFavoritos || filtroProtocolo || filtroNivelTreino || filtroStatus);
+  const filtrosAtivos = !!(soFavoritos || soDesafios || filtroProtocolo || filtroNivelTreino || filtroStatus);
   const [modoResultados, setModoResultados] = useState(false);
   const [listaResultados, setListaResultados] = useState([]);
   const [carregandoResultados, setCarregandoResultados] = useState(false);
@@ -3673,7 +3687,7 @@ function WorkoutsTab({ legendas, setLegendas, onToast, senha, bannerWorkoutId })
     setCarregandoTodos(false);
   };
   useEffect(() => { if ((filtrosAtivos || buscaAtiva) && !todosCarregados) carregarTodos(); }, [filtrosAtivos, buscaAtiva, todosCarregados]);
-  const limparFiltros = () => { setSoFavoritos(false); setFiltroProtocolo(""); setFiltroNivelTreino(""); setFiltroStatus(""); };
+  const limparFiltros = () => { setSoDesafios(false); setSoFavoritos(false); setFiltroProtocolo(""); setFiltroNivelTreino(""); setFiltroStatus(""); };
   const mudar = (fn) => { setModoResultados(false); setExpandidoId(null); fn(); };
 
   const atualizarLocal = (id, patch) => {
@@ -3843,6 +3857,7 @@ function WorkoutsTab({ legendas, setLegendas, onToast, senha, bannerWorkoutId })
   const foiExecutado = (w) => (execucoesPorTreino[w.id] || []).length > 0;
   const passaFiltros = (w) => {
     if (soFavoritos && !w.favorito) return false;
+    if (soDesafios && !prazoDoTreino(w)) return false;
     if (filtroProtocolo === "__sem__" && w.protocoloId) return false;
     if (filtroProtocolo && filtroProtocolo !== "__sem__" && w.protocoloId !== filtroProtocolo) return false;
     if (filtroNivelTreino && !(w.blocos || []).some((b) => b.nivel === filtroNivelTreino)) return false;
@@ -3858,6 +3873,7 @@ function WorkoutsTab({ legendas, setLegendas, onToast, senha, bannerWorkoutId })
     const ordem = new Map(buscaLocal.itens.map((x, i) => [x.w.id, i]));
     filtradosLocal = [...filtradosLocal].sort((x, y) => ordem.get(x.id) - ordem.get(y.id));
   }
+  if (soDesafios) filtradosLocal = [...filtradosLocal].sort((x, y) => prazoDoTreino(x).ordem - prazoDoTreino(y).ordem);
   const listaBase = modoResultados ? resultadosFiltrados : ((filtrosAtivos || buscaLocal) ? filtradosLocal : (buscaAtiva ? resultadosBusca : (modoTodos ? workouts : recentes)));
   const listaExibida = !modoResultados && !filtrosAtivos && !buscaAtiva && treinoDestaque
     ? [treinoDestaque, ...listaBase.filter((x) => x.id !== treinoDestaque.id)]
@@ -3912,6 +3928,15 @@ function WorkoutsTab({ legendas, setLegendas, onToast, senha, bannerWorkoutId })
           }}
         >
           <Star size={13} fill={soFavoritos ? "#0A0A0A" : "none"} /> Favoritos
+        </button>
+        <button
+          onClick={() => mudar(() => setSoDesafios(!soDesafios))}
+          style={{
+            display: "inline-flex", alignItems: "center", gap: 6, cursor: "pointer", borderRadius: 999, padding: "7px 13px", fontSize: 12.5, fontWeight: 700,
+            background: soDesafios ? "#E4DE00" : "#1C1D20", color: soDesafios ? "#0A0A0A" : "#B9BABF", border: `1px solid ${soDesafios ? "#E4DE00" : "#3A3B40"}`,
+          }}
+        >
+          <Trophy size={13} /> Desafios
         </button>
         <button
           onClick={() => setFiltrosAbertos(!filtrosAbertos)}
@@ -5129,7 +5154,7 @@ function ProgramacaoCard({ item, livre = false, expandido, onToggle, onEditar, o
 
   const ref = dataRefProgramacao(item);
   const w = ref ? semanaDoAno(ref) : null;
-  const fim = ref ? new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() + 6) : null;
+  const fim = ref ? new Date(Math.min(new Date(ref.getFullYear(), ref.getMonth(), ref.getDate() + 6 - ((ref.getDay() + 6) % 7)), new Date(ref.getFullYear(), 11, 31))) : null;
   const totalEx = item.dias.reduce((n, d) => n + exerciciosDoDia(d).length, 0);
   const diasComConteudo = item.dias.filter((d) => diaTemConteudo(d) || previsaoDoDia(d).length > 0);
   const resumoPrev = {};
@@ -9642,6 +9667,16 @@ function BarraSecao({ aba, onHome, onToast }) {
 }
 
 // Botão Home flutuante das páginas abertas por link
+function PaginaAnonima() {
+  const [aviso, setAviso] = useState("");
+  return (
+    <div style={{ minHeight: "100vh", background: "#0A0A0A", padding: 16 }}>
+      <AvaliacaoAnonimaCard direto onToast={setAviso} />
+      {aviso && <div style={{ color: "#4CAF6D", textAlign: "center", fontWeight: 700 }}>{aviso}</div>}
+    </div>
+  );
+}
+
 function ComHome({ children, baixo = 16 }) {
   return (
     <>
@@ -9693,12 +9728,13 @@ export default function App() {
   const [legendas, setLegendas] = useState({});
   const [banner, setBanner] = useState(null);
   const [senha, setSenha] = useState(SENHA_PADRAO);
-  // Sessão da senha: renova a cada toque/rolagem/tecla; expira após 5 min SEM usar o app
+  // Sessão da senha: renova a cada toque/rolagem/tecla; expira após 30 min SEM usar o app
   const desbloqueioRef = useRef(lerDesbloqueioSalvo());
   const sessao = useMemo(() => ({
     liberado: () => Date.now() < desbloqueioRef.current,
     estender: () => { desbloqueioRef.current = Date.now() + DURACAO_SESSAO_MS; salvarDesbloqueio(desbloqueioRef.current); },
   }), []);
+  const [viewAnonima, setViewAnonima] = useState(window.location.hash === "#/anonima");
   useEffect(() => {
     let ultimo = 0;
     const marcar = () => {
@@ -9731,6 +9767,7 @@ export default function App() {
       setViewResultados(parseHashResultados());
       setViewHybrid(parseHashHybrid());
       setViewNoticiaId(parseHashNoticiaId());
+      setViewAnonima(window.location.hash === "#/anonima");
       setViewCT(parseHashCT());
       const secao = parseHashSecao();
       if (secao) setAba(secao);
@@ -9756,6 +9793,7 @@ export default function App() {
   }, [viewHybrid]);
 
   if (SOMENTE_HYBRID) return <HybridCantil />;
+  if (viewAnonima) return <ComHome><PaginaAnonima /></ComHome>;
   if (viewHybrid) return <ComHome baixo={90}><HybridCantil /></ComHome>;
   if (viewResultados) return <ComHome><ViewOnlyResultados id={viewResultados.id} resId={viewResultados.resId} legendas={legendas} /></ComHome>;
   if (viewAvaliacao) return <ComHome><AvaliacaoPage onVoltar={() => { window.location.hash = ""; setViewAvaliacao(false); }} /></ComHome>;
