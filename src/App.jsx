@@ -659,7 +659,7 @@ const programacaoToDb = (p) => ({ nome: p.nome || "", destaque: !!p.destaque, de
 async function fetchProgramacoes() {
   const { data, error } = await supabase.from("programacoes_semanais").select("*").order("criado_em", { ascending: false });
   if (error) { console.error(error); return []; }
-  return data.map(programacaoFromDb);
+  return data.filter((r) => !r.arquivada).map(programacaoFromDb); // arquivadas = "Zerar semanas"
 }
 /* ---------------------------- pasta fixa: ESTUDOS & CIÊNCIA ---------------------------- */
 const NOME_PASTA_ESTUDOS = "ESTUDOS & CIÊNCIA DO TREINAMENTO";
@@ -1888,17 +1888,20 @@ function BibliotecaTab({ exercicios, recarregar, senha }) {
             {aberta ? <ChevronUp size={20} color="#A9AAB1" /> : <ChevronDown size={20} color="#A9AAB1" />}
           </button>
           {aberta && (
-          <div style={{ display: "flex", flexDirection: "column", gap: 6, padding: "0 10px 12px" }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, padding: "0 10px 12px" }}>
             {lista.map((ex) => {
               const aberto = abertoId === ex.id;
               return (
-                <div key={ex.id} style={{ background: "#212226", border: "1px solid #2E2F34", borderRadius: 10, overflow: "hidden" }}>
+                <div key={ex.id} style={{ background: "#212226", border: `1px solid ${aberto ? "#E4DE00" : "#2E2F34"}`, borderRadius: 14, overflow: "hidden", minWidth: 0, gridColumn: aberto ? "1 / -1" : "auto" }}>
                   <button
                     onClick={() => setAbertoId(aberto ? null : ex.id)}
-                    style={{ width: "100%", display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, background: "none", border: "none", cursor: "pointer", padding: "12px 14px", textAlign: "left" }}
+                    style={{ width: "100%", minHeight: aberto ? 0 : 108, height: "100%", display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 8, background: "none", border: "none", cursor: "pointer", padding: 12, textAlign: "left" }}
                   >
-                    <span style={{ fontWeight: 700, color: "#F1EFE9", fontSize: 14 }}>{ex.nome}</span>
-                    {aberto ? <ChevronUp size={16} color="#8E8F96" /> : <ChevronDown size={16} color="#8E8F96" />}
+                    <span style={{ width: 30, height: 30, borderRadius: 8, background: "#E4DE0022", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                      {ex.link ? <PlayCircle size={16} color="#E4DE00" /> : <Layers size={16} color="#E4DE00" />}
+                    </span>
+                    <span style={{ fontWeight: 800, color: "#F1EFE9", fontSize: 13.5, lineHeight: 1.3, overflowWrap: "anywhere" }}>{ex.nome}</span>
+                    {(ex.nivel || ex.equipamento) && <span style={{ fontSize: 11, color: "#8E8F96", marginTop: "auto" }}>{[ex.nivel, ex.equipamento].filter(Boolean).join(" · ")}</span>}
                   </button>
                   {aberto && (
                     <div style={{ padding: "10px 14px 12px", borderTop: "1px solid #2E2F34" }}>
@@ -6079,6 +6082,16 @@ function ProgramacaoSemanalTab({ senha, onToast }) {
         </div>
         <PrimaryButton onClick={abrirNovo}><Plus size={15} /> Nova programação</PrimaryButton>
       </div>
+      {daPasta.length > 0 && (
+        <GhostButton onClick={() => pedir(async () => {
+          if (!window.confirm(`Zerar as ${daPasta.length} semanas desta pasta e começar uma nova? Elas saem da lista e dos gráficos.`)) return;
+          const ids = daPasta.map((x) => x.id);
+          const { error } = await supabase.from("programacoes_semanais").update({ arquivada: true }).in("id", ids);
+          if (error) { window.alert("Não consegui zerar. Rode o novidades.sql no Supabase. " + error.message); return; }
+          setProgramacoes((prev) => prev.filter((x) => !ids.includes(x.id)));
+          abrirNovo();
+        })} style={{ width: "100%", margin: "0 0 10px" }}><Trash2 size={14} /> Zerar semanas e começar nova</GhostButton>
+      )}
       <div style={{ height: 12 }} />
       {mesmaPasta(pastaAberta, PASTA_CT) && <AvaliacaoAnonimaCard onToast={onToast} />}
 
@@ -7492,7 +7505,7 @@ function ResultadosHybrid({ registros: todosRegistros, sessao }) {
       </div>
 
       {segmentoToggle(modo, (v) => { setModo(v); setGrafico(v === "equipe" ? "barras" : "linha"); }, [["equipe", "Equipe"], ["individual", "Individual"]])}
-      {segmentoToggle(tema, setTema, [["workouts", "Workouts"], ["corrida", "Corrida"], ["hyrox", "Hyrox"]])}
+      {segmentoToggle(tema, setTema, [["workouts", "Workouts"], ["corrida", "Corrida"]])}
 
       {modo === "individual" && atletas.length > 0 && (
         <Field label="Atleta">
@@ -8674,6 +8687,14 @@ async function hybridNoticiaSalvarDb(codigo, senha, n) {
   if (error) { console.error(error); return null; }
   return noticiaFromDb(data);
 }
+// dias: 30, 60, 90, 0 (não expira) ou null (mantém a validade atual)
+async function hybridNoticiaEditarDb(codigo, senha, id, n) {
+  const { data, error } = await supabase.rpc("hybrid_noticia_editar", {
+    p_codigo: codigo, p_senha: senha, p_id: String(id), p_titulo: n.titulo || "", p_link: n.link, p_texto: n.texto || "", p_dias: n.dias,
+  });
+  if (error) { console.error(error); return null; }
+  return noticiaFromDb(data);
+}
 async function hybridNoticiaExcluirDb(codigo, senha, id) {
   const { data, error } = await supabase.rpc("hybrid_noticia_excluir", { p_codigo: codigo, p_senha: senha, p_id: id });
   if (error) { console.error(error); return false; }
@@ -8720,15 +8741,16 @@ function CapaLink({ capa, w = 88, h = 120 }) {
   );
 }
 
-function NovaNoticiaForm({ salvando, onSalvar, onCancelar }) {
-  const [link, setLink] = useState("");
-  const [titulo, setTitulo] = useState("");
-  const [texto, setTexto] = useState("");
+function NovaNoticiaForm({ inicial, salvando, onSalvar, onCancelar }) {
+  const [link, setLink] = useState(inicial?.link || "");
+  const [titulo, setTitulo] = useState(inicial?.titulo || "");
+  const [texto, setTexto] = useState(inicial?.texto || "");
+  const [dias, setDias] = useState(inicial ? "" : "30");
   const [erro, setErro] = useState("");
   const capa = capaDoLink(link);
   const confirmar = () => {
     if (!capa) return setErro("Cole o endereço completo do vídeo (YouTube Shorts ou Instagram).");
-    onSalvar({ link: capa.link, titulo: titulo.trim(), texto: texto.trim() });
+    onSalvar({ link: capa.link, titulo: titulo.trim(), texto: texto.trim(), dias: dias === "" ? null : Number(dias) });
   };
   return (
     <div>
@@ -8741,17 +8763,22 @@ function NovaNoticiaForm({ salvando, onSalvar, onCancelar }) {
       )}
       <Field label="Título (opcional)"><TextInput value={titulo} onChange={(e) => setTitulo(e.target.value)} placeholder="Ex.: Técnica de transição no Hyrox" /></Field>
       <Field label="Comentário (opcional)"><AutoTextArea value={texto} onChange={(e) => setTexto(e.target.value)} placeholder="Uma linha sobre o vídeo..." style={{ minHeight: 70 }} /></Field>
-      <div style={{ fontSize: 12, color: "#8E8F96", marginBottom: 12 }}>A notícia some sozinha depois de {DIAS_NOTICIA} dias.</div>
+      <Field label="Validade">
+        <Select value={dias} onChange={(e) => setDias(e.target.value)}>
+          {inicial && <option value="">Manter a atual</option>}
+          <option value="30">30 dias</option><option value="60">60 dias</option><option value="90">90 dias</option><option value="0">Não expirar</option>
+        </Select>
+      </Field>
       {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginBottom: 10 }}>{erro}</div>}
       <div style={{ display: "flex", gap: 10 }}>
         <GhostButton onClick={onCancelar} style={{ flex: 1 }}>Cancelar</GhostButton>
-        <PrimaryButton onClick={confirmar} disabled={salvando} style={{ flex: 2 }}><Save size={16} /> {salvando ? "Publicando..." : "Publicar"}</PrimaryButton>
+        <PrimaryButton onClick={confirmar} disabled={salvando} style={{ flex: 2 }}><Save size={16} /> {salvando ? "Salvando..." : inicial ? "Salvar" : "Publicar"}</PrimaryButton>
       </div>
     </div>
   );
 }
 
-function NoticiasHybrid({ noticias, coach, onNova, onExcluir, onAtualizar, onAtivarCoach }) {
+function NoticiasHybrid({ noticias, coach, onEditar, onNova, onExcluir, onAtualizar, onAtivarCoach }) {
   const agora = Date.now();
   const lista = Array.isArray(noticias) ? noticias.filter((n) => new Date(n.expiraEm).getTime() > agora).sort((x, y) => String(y.criadoEm).localeCompare(String(x.criadoEm))) : [];
   return (
@@ -8761,7 +8788,7 @@ function NoticiasHybrid({ noticias, coach, onNova, onExcluir, onAtualizar, onAti
         {coach && <button onClick={onNova} style={{ background: "none", border: "1px solid #E4DE00", borderRadius: 999, color: "#E4DE00", fontSize: 13, fontWeight: 800, padding: "6px 14px", cursor: "pointer" }}>+ Nova</button>}
         <button onClick={onAtualizar} style={{ background: "none", border: "none", color: "#8E8F96", fontSize: 13, fontWeight: 700, padding: "6px 4px", cursor: "pointer" }}>Atualizar</button>
       </div>
-      <div style={{ fontSize: 12, color: "#8E8F96", marginBottom: 8, lineHeight: 1.4 }}>Vídeos e novidades da equipe. Cada notícia fica {DIAS_NOTICIA} dias e sai sozinha.</div>
+      <div style={{ fontSize: 12, color: "#8E8F96", marginBottom: 8, lineHeight: 1.4 }}>Vídeos e novidades da equipe. Cada notícia sai sozinha quando a validade termina.</div>
       {noticias === null ? <Spinner /> : noticias === "erro" ? (
         <div style={{ padding: "30px 0", textAlign: "center", color: "#FF8A3D", fontSize: 13.5, lineHeight: 1.5 }}>Não consegui carregar as notícias. Confirme se rodou o hybrid_noticias.sql no Supabase.</div>
       ) : lista.length === 0 ? (
@@ -8776,11 +8803,12 @@ function NoticiasHybrid({ noticias, coach, onNova, onExcluir, onAtualizar, onAti
             <div style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
                 <span style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.06em", color: capa ? capa.cor : "#E4DE00", textTransform: "uppercase", flex: 1 }}>{capa ? capa.plataforma : "Link"}</span>
+                {coach && <Pencil size={15} color="#E4DE00" style={{ cursor: "pointer", flexShrink: 0, marginRight: 8 }} onClick={(e) => { e.preventDefault(); e.stopPropagation(); onEditar(n); }} />}
                 {coach && <Trash2 size={15} color="#6F7076" style={{ cursor: "pointer", flexShrink: 0 }} onClick={(e) => { e.preventDefault(); e.stopPropagation(); onExcluir(n); }} />}
               </div>
               <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 17, color: "#FFFFFF", marginTop: 4, lineHeight: 1.2, wordBreak: "break-word" }}>{n.titulo || (capa ? `Ver no ${capa.plataforma}` : "Abrir link")}</div>
               {n.texto && <div style={{ fontSize: 13, color: "#B9BABF", lineHeight: 1.45, marginTop: 6, display: "-webkit-box", WebkitLineClamp: 3, WebkitBoxOrient: "vertical", overflow: "hidden" }}>{n.texto}</div>}
-              <div style={{ marginTop: "auto", paddingTop: 8, fontSize: 11.5, color: "#6F7076" }}>{dias <= 1 ? "Sai hoje ou amanhã" : `Sai em ${dias} dias`}</div>
+              <div style={{ marginTop: "auto", paddingTop: 8, fontSize: 11.5, color: "#6F7076" }}>{dias > 3650 ? "Não expira" : dias <= 1 ? "Sai hoje ou amanhã" : `Sai em ${dias} dias`}</div>
             </div>
           </a>
         );
@@ -8924,21 +8952,6 @@ function MetasHybrid({ registros, sessao, onToast }) {
     <div>
       <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 18, color: "#E4DE00", marginBottom: 12 }}>🎯 METAS — {atleta.toUpperCase()} · {ano}</div>
       {senhaCoach && painelCoach}
-      {!lista.length && <EmptyState text="Nenhuma meta definida ainda. O coach é quem define." />}
-      {lista.map((m) => (
-        <div key={m.id} style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 12, padding: 14, marginBottom: 10 }}>
-          <div style={{ color: "#F1EFE9", fontWeight: 800, fontSize: 14 }}>{m.nome}</div>
-          <div style={{ color: "#B9BABF", fontSize: 12.5, margin: "4px 0" }}>Atual: <b>{m.atual}</b> · Meta: <b>{m.meta}</b></div>
-          <div style={{ color: "#E4DE00", fontSize: 12.5, fontWeight: 700, marginBottom: 8 }}>{m.falta}</div>
-          {(ehProprio || senhaCoach) && (
-            <div style={{ display: "flex", gap: 6 }}>
-              <TextInput value={valores[m.id] || ""} onChange={(e) => setValores({ ...valores, [m.id]: e.target.value })} placeholder={m.tipo === "tempo" ? "mm:ss" : m.tipo === "numero" ? "valor" : "fora do app"} style={{ flex: 1, minWidth: 0 }} />
-              {m.tipo !== "tempo" && <GhostButton onClick={() => salvarAtual(m, true)}>+ Somar</GhostButton>}
-              <GhostButton onClick={() => salvarAtual(m, false)}>Trocar</GhostButton>
-            </div>
-          )}
-        </div>
-      ))}
       {lista.length > 0 && (
         <div style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 12, padding: 14, marginBottom: 10 }}>
           <div style={{ color: "#F1EFE9", fontWeight: 800, fontSize: 14, marginBottom: 12 }}>Percentual de conclusão</div>
@@ -8955,6 +8968,21 @@ function MetasHybrid({ registros, sessao, onToast }) {
           ))}
         </div>
       )}
+      {!lista.length && <EmptyState text="Nenhuma meta definida ainda. O coach é quem define." />}
+      {lista.map((m) => (
+        <div key={m.id} style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 12, padding: 14, marginBottom: 10 }}>
+          <div style={{ color: "#F1EFE9", fontWeight: 800, fontSize: 14 }}>{m.nome}</div>
+          <div style={{ color: "#B9BABF", fontSize: 12.5, margin: "4px 0" }}>Atual: <b>{m.atual}</b> · Meta: <b>{m.meta}</b></div>
+          <div style={{ color: "#E4DE00", fontSize: 12.5, fontWeight: 700, marginBottom: 8 }}>{m.falta}</div>
+          {(ehProprio || senhaCoach) && (
+            <div style={{ display: "flex", gap: 6 }}>
+              <TextInput value={valores[m.id] || ""} onChange={(e) => setValores({ ...valores, [m.id]: e.target.value })} placeholder={m.tipo === "tempo" ? "mm:ss" : m.tipo === "numero" ? "valor" : "fora do app"} style={{ flex: 1, minWidth: 0 }} />
+              {m.tipo !== "tempo" && <GhostButton onClick={() => salvarAtual(m, true)}>+ Somar</GhostButton>}
+              <GhostButton onClick={() => salvarAtual(m, false)}>Trocar</GhostButton>
+            </div>
+          )}
+        </div>
+      ))}
       {senhaCoach ? <GhostButton onClick={() => setForm(itens.length ? itens : METAS_SUGERIDAS)} style={{ width: "100%" }}><Pencil size={14} /> {itens.length ? "Editar metas" : "Definir metas"}</GhostButton> : painelCoach}
     </div>
   );
@@ -9074,12 +9102,20 @@ function HybridCantil() {
   const salvarNoticia = async (n) => {
     if (salvando) return;
     setSalvando(true);
-    const nova = await hybridNoticiaSalvarDb(sessao.codigo, coachSenha, { ...n, autor: sessao.atleta });
+    const antiga = novaNoticia && novaNoticia.id ? novaNoticia : null;
+    let salva = antiga
+      ? await hybridNoticiaEditarDb(sessao.codigo, coachSenha, antiga.id, n)
+      : await hybridNoticiaSalvarDb(sessao.codigo, coachSenha, { ...n, autor: sessao.atleta });
+    let semValidade = false;
+    if (salva && !antiga && n.dias !== 30) {
+      const ajustada = await hybridNoticiaEditarDb(sessao.codigo, coachSenha, salva.id, n);
+      if (ajustada) salva = ajustada; else semValidade = true;
+    }
     setSalvando(false);
-    if (!nova) { mostrarToast("Não consegui publicar. Rode o hybrid_noticias.sql e confira a senha."); return; }
-    setNoticias((prev) => [nova, ...(Array.isArray(prev) ? prev : [])]);
+    if (!salva) { mostrarToast("Não consegui salvar. Rode o novidades.sql e confira a senha."); return; }
+    setNoticias((prev) => [salva, ...(Array.isArray(prev) ? prev.filter((x) => x.id !== salva.id) : [])]);
     setNovaNoticia(false);
-    mostrarToast("Notícia publicada");
+    mostrarToast(semValidade ? "Publicada com 30 dias. Rode o novidades.sql." : antiga ? "Notícia atualizada" : "Notícia publicada");
   };
   const excluirNoticia = async (n) => {
     if (!window.confirm(`Apagar esta notícia${n.titulo ? ` (“${n.titulo}”)` : ""}?`)) return;
@@ -9200,7 +9236,7 @@ function HybridCantil() {
                 onDefinirTreino={definirTreinoAula} onResultado={(aula, w) => { setAulaResultado({ aula, w }); setNovoTipo("treino"); }}
                 onAtualizar={async () => { await carregar(sessao); mostrarToast("Atualizado"); }} onAtivarCoach={ativarCoach} />
             ) : aba === "noticias" ? (
-              <NoticiasHybrid noticias={noticias} coach={!!coachSenha} onNova={() => setNovaNoticia(true)} onExcluir={excluirNoticia}
+              <NoticiasHybrid noticias={noticias} coach={!!coachSenha} onNova={() => setNovaNoticia(true)} onEditar={setNovaNoticia} onExcluir={excluirNoticia}
                 onAtualizar={async () => { await carregarNoticias(sessao); mostrarToast("Atualizado"); }} onAtivarCoach={ativarCoach} />
             ) : aba === "graduacao" ? (
               <GraduacaoHybrid cfg={cfg} registros={registros} sessao={sessao} coach={!!coachSenha}
@@ -9235,8 +9271,8 @@ function HybridCantil() {
         </Sheet>
       )}
       {novaNoticia && (
-        <Sheet title="Nova notícia" onClose={() => setNovaNoticia(false)}>
-          <NovaNoticiaForm salvando={salvando} onSalvar={salvarNoticia} onCancelar={() => setNovaNoticia(false)} />
+        <Sheet title={novaNoticia.id ? "Editar notícia" : "Nova notícia"} onClose={() => setNovaNoticia(false)}>
+          <NovaNoticiaForm inicial={novaNoticia.id ? novaNoticia : null} salvando={salvando} onSalvar={salvarNoticia} onCancelar={() => setNovaNoticia(false)} />
         </Sheet>
       )}
       {testeAlvo && (
