@@ -8803,7 +8803,131 @@ const ABAS_HYBRID = [
   { id: "treino", label: "Específico", icon: Target },
   { id: "corrida", label: "Corrida", icon: Activity },
   { id: "noticias", label: "Notícias", icon: Newspaper },
+  { id: "metas", label: "Metas", icon: Target },
 ];
+
+const METAS_SUGERIDAS = { treinos: "260", km: "530", t5: "27:30", t3: "16:30", pull: "30", push: "100", prazo: "360", pullFeito: "", pushFeito: "", treinosFora: "", kmFora: "" };
+
+let COACH_METAS = { senha: "", ate: 0 }; // liberação do coach por 30 min
+// Metas pessoais do ano (definidas e editadas pelo coach): cada atleta tem as suas; o progresso vem dos registros do Hybrid
+function MetasHybrid({ registros, sessao, onToast }) {
+  const ano = new Date().getFullYear();
+  const [metas, setMetas] = useState(null);
+  const [form, setForm] = useState(null);
+  const [erro, setErro] = useState("");
+  const [senhaCoach, setSenhaCoach] = useState(Date.now() < COACH_METAS.ate ? COACH_METAS.senha : "");
+  const [digitada, setDigitada] = useState(null); // null = campo de senha fechado
+  const [atleta, setAtleta] = useState(sessao.atleta);
+  const chave = { p_codigo: sessao.codigo, p_atleta: normalizarTexto(atleta), p_ano: ano };
+  const nomes = [...new Map([sessao.atleta, ...registros.filter((r) => r.tipo !== "aula").map((r) => r.atleta)].filter(Boolean).map((n) => [normalizarTexto(n), n])).values()].sort((x, y) => x.localeCompare(y, "pt-BR"));
+
+  const entrarCoach = async () => {
+    const { data, error } = await supabase.rpc("hybrid_metas_coach", { p_senha: digitada });
+    if (error || !data) { window.alert(error ? "Rode o metas.sql no Supabase. " + error.message : "Senha incorreta."); return; }
+    COACH_METAS = { senha: digitada, ate: Date.now() + 30 * 60 * 1000 };
+    setSenhaCoach(digitada); setDigitada(null);
+  };
+  const painelCoach = senhaCoach ? (
+    <Field label="Coach: ver metas de">
+      <Select value={atleta} onChange={(e) => setAtleta(e.target.value)}>
+        {nomes.map((n) => <option key={n} value={n}>{n}</option>)}
+      </Select>
+    </Field>
+  ) : digitada === null ? (
+    <GhostButton onClick={() => setDigitada("")} style={{ width: "100%", marginTop: 10 }}><Lock size={14} /> Acesso do coach</GhostButton>
+  ) : (
+    <div style={{ marginTop: 10 }}>
+      <Field label="Senha de admin"><TextInput type="password" value={digitada} onChange={(e) => setDigitada(e.target.value)} /></Field>
+      <PrimaryButton onClick={entrarCoach} style={{ width: "100%" }}>Entrar</PrimaryButton>
+    </div>
+  );
+
+  useEffect(() => {
+    let atual = true;
+    setMetas(null); setForm(null); setErro("");
+    supabase.rpc("hybrid_metas_ler", chave).then(({ data, error }) => {
+      if (!atual) return;
+      if (error) setErro("Não consegui carregar as metas. Rode o metas.sql no Supabase.");
+      else setMetas(data || false);
+    });
+    return () => { atual = false; };
+  }, [atleta]);
+
+  const salvar = async () => {
+    const { error } = await supabase.rpc("hybrid_metas_salvar", { p_senha: senhaCoach, ...chave, p_metas: form });
+    if (error) { setErro("Não consegui salvar: " + error.message); return; }
+    setMetas(form); setForm(null); setErro(""); onToast("Metas salvas");
+  };
+
+  if (form) {
+    const campos = [["treinos", "Treinos no ano"], ["km", "Km de corrida no ano"], ["t5", "5 km abaixo de (mm:ss)"], ["t3", "3 km abaixo de (mm:ss)"], ["pull", "Meta de strict pull-ups seguidos"], ["pullFeito", "Recorde atual de pull-ups"], ["push", "Meta de push-ups seguidos"], ["pushFeito", "Recorde atual de push-ups"], ["prazo", "Prazo da calistenia (dias a partir de 01/01)"], ["treinosFora", "Treinos feitos fora do app"], ["kmFora", "Km corridos fora do app"]];
+    return (
+      <div>
+        {erro && <div style={{ color: "#FF8A3D", fontSize: 12.5, marginBottom: 10 }}>{erro}</div>}
+        {campos.map(([k, rotulo]) => (
+          <Field key={k} label={rotulo}><TextInput value={form[k] || ""} onChange={(e) => setForm({ ...form, [k]: e.target.value })} /></Field>
+        ))}
+        <PrimaryButton onClick={salvar} style={{ width: "100%", marginBottom: 8 }}>Salvar metas</PrimaryButton>
+        <GhostButton onClick={() => setForm(null)} style={{ width: "100%" }}>Cancelar</GhostButton>
+      </div>
+    );
+  }
+  if (erro) return <EmptyState text={erro} />;
+  if (metas === null) return <Spinner />;
+  if (!metas) return (
+    <div>
+      {senhaCoach && painelCoach}
+      <EmptyState text={`${atleta} ainda não tem metas de ${ano}.`} />
+      {senhaCoach ? <PrimaryButton onClick={() => setForm(METAS_SUGERIDAS)} style={{ width: "100%" }}>Definir metas</PrimaryButton> : painelCoach}
+    </div>
+  );
+
+  const num = (v) => Number(String(v || "0").replace(",", ".")) || 0;
+  const meus = registros.filter((r) => normalizarTexto(r.atleta) === normalizarTexto(atleta) && String(r.data || "").startsWith(String(ano)));
+  const dias = new Set(meus.filter((r) => ["treino", "prova", "corrida", "hyrox", "checkin"].includes(r.tipo) && r.data <= dataISOLocal(new Date())).map((r) => r.data)).size;
+  const corridas = meus.filter((r) => r.tipo === "corrida" && r.dados);
+  const semanas = Math.max(1, (new Date(ano + 1, 0, 1) - new Date()) / 604800000);
+  const volume = (titulo, feito, alvo, un) => {
+    const falta = Math.max(0, alvo - feito);
+    return { titulo, pct: alvo ? feito / alvo : 0, linha: `${+feito.toFixed(1)} de ${alvo} ${un}`, falta: falta ? `Faltam ${+falta.toFixed(1)} ${un} · ${(falta / semanas).toFixed(1)} por semana` : "Meta batida! ✓" };
+  };
+  const tempo = (titulo, km, alvoTxt) => {
+    const alvo = parseTempo(alvoTxt);
+    const tempos = corridas.filter((r) => Math.abs(r.dados.km - km) <= 0.1).map((r) => r.dados.tempoSeg);
+    if (alvo == null) return { titulo, pct: 0, linha: "Sem tempo alvo", falta: "Edite a meta" };
+    if (!tempos.length) return { titulo, pct: 0, linha: `Alvo: abaixo de ${alvoTxt}`, falta: `Registre uma corrida de ${km} km` };
+    const melhor = Math.min(...tempos);
+    return { titulo, pct: alvo / melhor, linha: `Melhor: ${fmtTempo(melhor)} · alvo: abaixo de ${alvoTxt}`, falta: melhor < alvo ? "Meta batida! ✓" : `Baixar ${Math.floor(melhor - alvo) + 1} segundo(s)` };
+  };
+  const restam = Math.max(0, Math.ceil((new Date(ano, 0, 1 + num(metas.prazo)) - new Date()) / 86400000));
+  const forca = (titulo, feito, alvo) => ({ titulo, pct: alvo ? feito / alvo : 0, linha: `${feito} de ${alvo} seguidos`, falta: feito >= alvo ? "Meta batida! ✓" : `Faltam ${alvo - feito} repetições · ${restam} dias de prazo` });
+
+  const cartoes = [
+    volume("Consistência", dias + num(metas.treinosFora), num(metas.treinos), "treinos"),
+    volume("Corrida — volume", corridas.reduce((s, r) => s + num(r.dados.km), 0) + num(metas.kmFora), num(metas.km), "km"),
+    tempo("Performance — 5 km", 5, metas.t5),
+    tempo("Performance — 3 km", 3, metas.t3),
+    forca("Strict pull-ups", num(metas.pullFeito), num(metas.pull)),
+    forca("Push-ups", num(metas.pushFeito), num(metas.push)),
+  ];
+  return (
+    <div>
+      <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 18, color: "#E4DE00", marginBottom: 12 }}>🎯 METAS — {atleta.toUpperCase()} · {ano}</div>
+      {senhaCoach && painelCoach}
+      {cartoes.map((c) => (
+        <div key={c.titulo} style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 12, padding: 14, marginBottom: 10 }}>
+          <div style={{ color: "#F1EFE9", fontWeight: 800, fontSize: 14 }}>{c.titulo}</div>
+          <div style={{ color: "#B9BABF", fontSize: 12.5, margin: "4px 0 8px" }}>{c.linha}</div>
+          <div style={{ height: 8, background: "#2A2B30", borderRadius: 99, overflow: "hidden" }}>
+            <div style={{ height: "100%", width: `${Math.min(100, c.pct * 100)}%`, background: c.falta.startsWith("Meta batida") ? "#4CAF6D" : "#E4DE00" }} />
+          </div>
+          <div style={{ color: "#E4DE00", fontSize: 12.5, fontWeight: 700, marginTop: 8 }}>{c.falta}</div>
+        </div>
+      ))}
+      {senhaCoach ? <GhostButton onClick={() => setForm({ ...METAS_SUGERIDAS, ...metas })} style={{ width: "100%" }}><Pencil size={14} /> Editar metas e recordes</GhostButton> : painelCoach}
+    </div>
+  );
+}
 
 function HybridCantil() {
   const [sessao, setSessao] = useState(() => lerSessaoHybrid());
@@ -9037,7 +9161,9 @@ function HybridCantil() {
         {carregando ? <Spinner /> : (
           <>
             {erroAcesso && <div style={{ color: "#FF8A3D", fontSize: 12.5, marginBottom: 10 }}>{erroAcesso}</div>}
-            {aba === "aulas" ? (
+            {aba === "metas" ? (
+              <MetasHybrid registros={registros} sessao={sessao} onToast={mostrarToast} />
+            ) : aba === "aulas" ? (
               <AulasHybrid registros={registros} sessao={sessao} coach={!!coachSenha} ocupado={salvando}
                 onNova={() => setNovaAula(true)} onCheckin={alternarCheckin} onExcluirAula={excluirAula}
                 onDefinirTreino={definirTreinoAula} onResultado={(aula, w) => { setAulaResultado({ aula, w }); setNovoTipo("treino"); }}
