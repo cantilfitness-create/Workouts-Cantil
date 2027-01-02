@@ -7581,6 +7581,15 @@ function BuscaWorkoutApp({ onEscolher }) {
   );
 }
 
+// Consistência: treino com time cap (ou tempo feito) de 30' ou mais, ou corrida de 3 km ou mais
+const valeConsistencia = (r) => {
+  const d = r.dados || {};
+  if (r.tipo === "corrida") return Number(d.km) >= 3;
+  if (r.tipo === "treino" || r.tipo === "prova") return Number(d.cap) >= 30 || d.tempoSeg >= 1800;
+  return r.tipo === "hyrox" && d.totalSeg >= 1800;
+};
+const repsExtra = (v) => { const n = Number(String(v || "").replace(",", ".")); return n > 0 ? { reps: n } : {}; };
+
 function RegistroHybridForm({ tipo, sessao, nomesSugeridos, aptidoes = APTIDOES_HYBRID, salvando, onSalvar, onCancelar, workoutInicial = null, dataInicial = "" }) {
   const [f, setF] = useState({
     data: dataInicial || dataISOLocal(new Date()), nome: "", aptidao: "", codigoApp: "", evento: "", formato: "FOR TIME", tempo: "", reps: "", rx: "RX",
@@ -7620,10 +7629,12 @@ function RegistroHybridForm({ tipo, sessao, nomesSugeridos, aptidoes = APTIDOES_
       const tempoSeg = parseTempo(f.tempo);
       const reps = Number(String(f.reps).replace(",", "."));
       if (amrap && (!f.reps.trim() || isNaN(reps))) return setErro("Informe as repetições (ex: 142).");
-      if (!amrap && tempoSeg == null) return setErro("Informe o tempo no formato mm:ss (ex: 12:45).");
+      if (!amrap && f.reps.trim() && isNaN(reps)) return setErro("Repetições inválidas (ex: 142).");
+      if (!amrap && tempoSeg == null && (f.tempo.trim() || !f.reps.trim())) return setErro("Informe o tempo (mm:ss), as repetições ou os dois.");
       return onSalvar({ ...base, nome: f.nome.trim(), dados: {
         aptidao: f.aptidao, workoutCodigo: f.codigoApp || "", formato: f.formato, rx: f.rx, evento: f.evento.trim(), descricao: f.descricao.trim(), carga: f.carga.trim(), obs: f.obs.trim(),
-        ...(amrap ? { reps } : { tempoSeg }),
+        ...(Number(f.cap) > 0 ? { cap: Number(f.cap) } : {}),
+        ...(amrap ? { reps } : { ...(tempoSeg != null ? { tempoSeg } : {}), ...(f.reps.trim() ? { reps } : {}) }),
         ...dadosWorkout(),
       } });
     }
@@ -7634,7 +7645,7 @@ function RegistroHybridForm({ tipo, sessao, nomesSugeridos, aptidoes = APTIDOES_
       if (tempoSeg == null || tempoSeg <= 0) return setErro("Informe o tempo no formato mm:ss ou h:mm:ss.");
       const fc = f.fc.trim() ? Number(f.fc) : null;
       return onSalvar({ ...base, nome: `${f.tipoCorrida} · ${fmtKm(km)}`, dados: {
-        tipoCorrida: f.tipoCorrida, km, tempoSeg, paceSeg: tempoSeg / km, fc: fc && !isNaN(fc) ? fc : null, obs: f.obs.trim(),
+        tipoCorrida: f.tipoCorrida, km, tempoSeg, paceSeg: tempoSeg / km, fc: fc && !isNaN(fc) ? fc : null, obs: f.obs.trim(), ...repsExtra(f.reps),
         ...dadosWorkout(),
       } });
     }
@@ -7642,7 +7653,7 @@ function RegistroHybridForm({ tipo, sessao, nomesSugeridos, aptidoes = APTIDOES_
     if (preenchidos === 0) return setErro("Preencha pelo menos um tempo (mm:ss).");
     if (f.segs.some((s) => s.trim() && parseTempo(s) == null)) return setErro("Há tempo inválido. Use mm:ss (ex: 4:35).");
     return onSalvar({ ...base, nome: f.nome.trim() || `Simulado HYROX ${f.categoria}`, dados: {
-      categoria: f.categoria, obs: f.obs.trim(), segs: f.segs.map(parseTempo), totalSeg: totalHyrox, completo: preenchidos === SEGMENTOS_HYROX.length,
+      categoria: f.categoria, obs: f.obs.trim(), ...repsExtra(f.reps), segs: f.segs.map(parseTempo), totalSeg: totalHyrox, completo: preenchidos === SEGMENTOS_HYROX.length,
     } });
   };
 
@@ -7693,9 +7704,11 @@ function RegistroHybridForm({ tipo, sessao, nomesSugeridos, aptidoes = APTIDOES_
             <div style={{ flex: 1 }}><Field label="Formato"><Select value={f.formato} onChange={(e) => set("formato", e.target.value)}>{FORMATOS.map((o) => <option key={o}>{o}</option>)}</Select></Field></div>
             <div style={{ flex: 1 }}><Field label="RX / Scaled"><Select value={f.rx} onChange={(e) => set("rx", e.target.value)}><option>RX</option><option>Scaled</option></Select></Field></div>
           </div>
+          <Field label="Time cap em minutos (conta na meta a partir de 30)"><TextInput inputMode="numeric" value={f.cap || ""} onChange={(e) => set("cap", e.target.value.replace(/\D/g, ""))} placeholder="Ex: 40" /></Field>
           {amrap
             ? <Field label="Repetições totais"><TextInput inputMode="decimal" value={f.reps} onChange={(e) => set("reps", e.target.value)} placeholder="Ex: 142" /></Field>
             : <><Field label="Tempo (mm:ss)"><TempoInput value={f.tempo} onChange={(v) => set("tempo", v)} placeholder="Ex: 12:45" /></Field><DicaTempo /></>}
+          {!amrap && <Field label="Repetições (opcional)"><TextInput inputMode="numeric" value={f.reps} onChange={(e) => set("reps", e.target.value)} placeholder="Ex: 142" /></Field>}
           <Field label="Carga (opcional)"><TextInput value={f.carga} onChange={(e) => set("carga", e.target.value)} placeholder="Ex: 43 kg / 30 lb" /></Field>
         </>
       )}
@@ -7735,6 +7748,7 @@ function RegistroHybridForm({ tipo, sessao, nomesSugeridos, aptidoes = APTIDOES_
         </>
       )}
 
+      {(tipo === "corrida" || tipo === "hyrox") && <Field label="Repetições (opcional)"><TextInput inputMode="numeric" value={f.reps} onChange={(e) => set("reps", e.target.value)} placeholder="Ex: 142" /></Field>}
       <Field label="Observações (opcional)"><TextInput value={f.obs} onChange={(e) => set("obs", e.target.value)} placeholder="Como foi, sensação, ajustes..." /></Field>
       {erro && <div style={{ color: "#E6483F", fontSize: 12.5, marginBottom: 10 }}>{erro}</div>}
       <div style={{ display: "flex", gap: 10 }}>
@@ -7753,9 +7767,10 @@ function RegistroHybridCard({ r, minha, onExcluir }) {
   let badges = [];
   if (r.tipo === "prova" || r.tipo === "treino") {
     const v = valorWorkout(r);
-    destaque = v == null ? "—" : fmtWorkout(v, d.formato);
+    destaque = v != null ? fmtWorkout(v, d.formato) : d.reps ? `${d.reps} reps` : "—";
     badges = [d.aptidao, d.formato, d.rx].filter(Boolean);
     if (d.evento) linhas.push(`Evento: ${d.evento}`);
+    if (d.cap) linhas.push(`Time cap: ${d.cap} min`);
     if (d.carga) linhas.push(`Carga: ${d.carga}`);
     if (d.descricao) linhas.push(d.descricao);
   } else if (r.tipo === "corrida") {
@@ -7770,6 +7785,7 @@ function RegistroHybridCard({ r, minha, onExcluir }) {
     const est = segs.filter((_, i) => !ehCorridaHyrox(i)).reduce((s, v) => s + (v || 0), 0);
     linhas.push(`Corridas: ${fmtTempo(run)} · Estações: ${fmtTempo(est)}`);
   }
+  if (d.reps && d.formato !== "AMRAP" && destaque !== `${d.reps} reps`) linhas.unshift(`Repetições: ${d.reps}`);
   if (d.obs) linhas.push(d.obs);
   if (d.workoutNome) linhas.unshift(`Treino: ${d.workoutNome}${d.workoutCodigo ? ` · #${d.workoutCodigo}` : ""}`);
   if (d.resultadoGeralId) badges = [...badges, "Publicado no treino"];
@@ -8022,7 +8038,7 @@ function TesteHybridForm({ alvo, sessao, coach, atletas, salvando, onSalvar, onC
     if (!atleta.trim()) return setErro("Informe o atleta.");
     if (req.tipo === "reps_min" && (dados.valor === undefined)) return setErro("Informe as repetições.");
     if ((req.tipo === "tempo_max" || req.tipo === "tempo_min") && dados.valor === undefined) return setErro("Informe o tempo (digite só números: 345 vira 3:45).");
-    onSalvar({ atleta: atleta.trim(), data, nome: req.nome, dados: { reqId: req.id, nivelId: nivel.id, valor: dados.valor, feito: req.tipo === "feito" ? feito : undefined, por: coach ? "coach" : "atleta", obs: obs.trim() } });
+    onSalvar({ atleta: atleta.trim(), data, nome: req.nome, dados: { reqId: req.id, nivelId: nivel.id, valor: dados.valor, feito: req.tipo === "feito" ? feito : undefined, ...(req.tipo !== "reps_min" ? repsExtra(reps) : {}), por: coach ? "coach" : "atleta", obs: obs.trim() } });
   };
   return (
     <div>
@@ -8052,6 +8068,7 @@ function TesteHybridForm({ alvo, sessao, coach, atletas, salvando, onSalvar, onC
           <Field label="Tempo (opcional)"><TempoInput value={tempo} onChange={setTempo} placeholder="Ex: 28:30" /></Field>
         </>
       )}
+      {req.tipo !== "reps_min" && <Field label="Repetições (opcional)"><TextInput inputMode="numeric" value={reps} onChange={(e) => setReps(e.target.value)} placeholder="Ex: 22" /></Field>}
       <Field label="Observações (opcional)"><TextInput value={obs} onChange={(e) => setObs(e.target.value)} placeholder="Como foi, padrão do movimento..." /></Field>
       <div style={{ fontSize: 14, fontWeight: 800, color: atingiu ? "#4CAF6D" : "#FF8A3D", marginBottom: 12 }}>
         {atingiu ? "✓ Meta atingida" : (valor != null || req.tipo === "feito") ? "Ainda não atingiu a meta (o teste fica registrado mesmo assim)" : ""}
@@ -8960,7 +8977,7 @@ function MetasHybrid({ registros, sessao, onToast }) {
 
   const meus = registros.filter((r) => normalizarTexto(r.atleta) === normalizarTexto(atleta) && String(r.data || "").startsWith(String(ano)) && r.data <= dataISOLocal(new Date()));
   const doApp = {
-    treinos: new Set(meus.filter((r) => ["treino", "prova", "corrida", "hyrox", "checkin"].includes(r.tipo)).map((r) => r.data)).size,
+    treinos: new Set(meus.filter(valeConsistencia).map((r) => r.data)).size,
     km: meus.filter((r) => r.tipo === "corrida" && r.dados).reduce((s, r) => s + num(r.dados.km), 0),
   };
   const calcular = (m) => {
