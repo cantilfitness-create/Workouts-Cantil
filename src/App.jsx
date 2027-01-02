@@ -8841,6 +8841,59 @@ const METAS_SUGERIDAS = [
 const TIPOS_META = { numero: "Número", tempo: "Tempo (menor é melhor)", treinos: "Treinos (soma os do app)", km: "Km (soma as corridas do app)" };
 
 let COACH_METAS = { senha: "", ate: 0 }; // liberação do coach por 30 min
+// Semana prevista do atleta: fixa, repete até o coach editar (guardada em hybrid_metas com ano 0)
+function SemanaPrevista({ chave, senhaCoach, atleta, onToast }) {
+  const DIAS = ["SEG", "TER", "QUA", "QUI", "SEX", "SÁB", "DOM"];
+  const [aberta, setAberta] = useState(false);
+  const [semana, setSemana] = useState(null);
+  const [form, setForm] = useState(null);
+  const [erro, setErro] = useState("");
+  const hoje = (new Date().getDay() + 6) % 7;
+
+  const abrir = async () => {
+    setAberta(true); setSemana(null); setForm(null); setErro("");
+    const { data, error } = await supabase.rpc("hybrid_metas_ler", { ...chave, p_ano: 0 });
+    if (error) setErro("Não consegui carregar a semana. Confira se rodou o metas.sql.");
+    else setSemana((data && data.semana) || {});
+  };
+  const salvar = async () => {
+    const { error } = await supabase.rpc("hybrid_metas_salvar", { p_senha: senhaCoach, ...chave, p_ano: 0, p_metas: { semana: form } });
+    if (error) { setErro("Não consegui salvar: " + error.message); return; }
+    setSemana(form); setForm(null); setErro(""); onToast("Semana salva");
+  };
+
+  return (
+    <>
+      <button onClick={abrir} aria-label="Semana de treino" style={{ display: "inline-flex", alignItems: "center", gap: 6, flexShrink: 0, background: "#E4DE00", color: "#0A0A0A", border: "none", borderRadius: 12, padding: "10px 12px", fontSize: 12.5, fontWeight: 800, cursor: "pointer" }}>
+        <CalendarDays size={17} /> Semana
+      </button>
+      {aberta && (
+        <Sheet title={`Semana de ${atleta}`} onClose={() => setAberta(false)}>
+          {erro && <div style={{ color: "#FF8A3D", fontSize: 12.5, marginBottom: 10 }}>{erro}</div>}
+          {!semana && !erro && <Spinner />}
+          {semana && DIAS.map((d, i) => form ? (
+            <Field key={d} label={d}><TextInput value={form[d] || ""} onChange={(e) => setForm({ ...form, [d]: e.target.value })} placeholder="Ex.: Corrida 3k, Treino, Descanso" /></Field>
+          ) : (
+            <div key={d} style={{ display: "flex", gap: 12, alignItems: "center", background: "#1C1D20", border: `1px solid ${i === hoje ? "#E4DE00" : "#2E2F34"}`, borderRadius: 12, padding: "11px 12px", marginBottom: 6 }}>
+              <span style={{ width: 36, flexShrink: 0, color: "#E4DE00", fontWeight: 800, fontSize: 12.5 }}>{d}</span>
+              <span style={{ flex: 1, color: semana[d] ? "#F1EFE9" : "#6F7076", fontSize: 14, whiteSpace: "pre-wrap" }}>{semana[d] || "—"}</span>
+              {i === hoje && <span style={{ fontSize: 11, color: "#8E8F96" }}>hoje</span>}
+            </div>
+          ))}
+          {semana && senhaCoach && (form ? (
+            <>
+              <PrimaryButton onClick={salvar} style={{ width: "100%", marginBottom: 8 }}>Salvar semana</PrimaryButton>
+              <GhostButton onClick={() => setForm(null)} style={{ width: "100%" }}>Cancelar</GhostButton>
+            </>
+          ) : (
+            <GhostButton onClick={() => setForm({ ...semana })} style={{ width: "100%", marginTop: 8 }}><Pencil size={14} /> Editar semana</GhostButton>
+          ))}
+        </Sheet>
+      )}
+    </>
+  );
+}
+
 // Metas pessoais do ano (definidas e editadas pelo coach): cada atleta tem as suas; o progresso vem dos registros do Hybrid
 function MetasHybrid({ registros, sessao, onToast }) {
   const ano = new Date().getFullYear();
@@ -8950,7 +9003,10 @@ function MetasHybrid({ registros, sessao, onToast }) {
   const ehProprio = normalizarTexto(atleta) === normalizarTexto(sessao.atleta);
   return (
     <div>
-      <div style={{ fontFamily: "'Outfit', sans-serif", fontSize: 18, color: "#E4DE00", marginBottom: 12 }}>🎯 METAS — {atleta.toUpperCase()} · {ano}</div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
+        <div style={{ flex: 1, minWidth: 0, fontFamily: "'Outfit', sans-serif", fontSize: 18, color: "#E4DE00" }}>🎯 METAS — {atleta.toUpperCase()} · {ano}</div>
+        <SemanaPrevista key={atleta} chave={chave} senhaCoach={senhaCoach} atleta={atleta} onToast={onToast} />
+      </div>
       {senhaCoach && painelCoach}
       {lista.length > 0 && (
         <div style={{ background: "#1C1D20", border: "1px solid #2E2F34", borderRadius: 12, padding: 14, marginBottom: 10 }}>
